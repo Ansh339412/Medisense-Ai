@@ -13,7 +13,10 @@ export const INITIAL_PRESET_LOCATIONS: PresetLocation[] = [
   { key: 'hoshiarpur', label: 'Hoshiarpur, Punjab, India', lat: 31.5322, lng: 75.9172 },
 ];
 
-const OVERPASS_URL = 'https://overpass-api.de/api/interpreter';
+const OVERPASS_ENDPOINTS = [
+  'https://overpass-api.de/api/interpreter',
+  'https://overpass.kumi.systems/api/interpreter',
+];
 const NOMINATIM_URL = 'https://nominatim.openstreetmap.org/search';
 
 export function haversineDistanceKm(
@@ -281,57 +284,156 @@ export async function searchNearbyHospitals(
     }
   }
 
-  // Primary zero-cost verified mapping provider: OpenStreetMap Overpass API
+  // Primary zero-cost verified mapping provider: OpenStreetMap Overpass API (with mirror failover)
   const overpassQuery = `[out:json][timeout:10];(node["amenity"="hospital"](around:${radiusMeters},${resolved.lat},${resolved.lng});way["amenity"="hospital"](around:${radiusMeters},${resolved.lat},${resolved.lng});relation["amenity"="hospital"](around:${radiusMeters},${resolved.lat},${resolved.lng});node["amenity"="clinic"](around:${radiusMeters},${resolved.lat},${resolved.lng}););out center meta;`;
 
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 11000);
-  try {
-    const res = await fetchImpl(OVERPASS_URL, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/x-www-form-urlencoded',
-        'User-Agent': 'MediSense-AI-HospitalDirectory/2.0',
-      },
-      body: `data=${encodeURIComponent(overpassQuery)}`,
-      signal: controller.signal,
-    });
+  for (const overpassEndpoint of OVERPASS_ENDPOINTS) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 8000);
+    try {
+      const res = await fetchImpl(overpassEndpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          'User-Agent': 'MediSense-AI-HospitalDirectory/2.0',
+        },
+        body: `data=${encodeURIComponent(overpassQuery)}`,
+        signal: controller.signal,
+      });
 
-    if (!res.ok) {
-      throw new Error(`Overpass status ${res.status}`);
+      if (!res.ok) continue;
+
+      const json = (await res.json()) as { elements?: OsmElement[] };
+      const hospitals = parseOverpassElements(
+        json.elements ?? [],
+        resolved.lat,
+        resolved.lng,
+        retrievedAt
+      );
+
+      return {
+        locationLabel: resolved.label,
+        center: { lat: resolved.lat, lng: resolved.lng },
+        radiusKm: params.radiusKm,
+        provider: 'openstreetmap_overpass',
+        sourceAttribution: 'OpenStreetMap contributors (Overpass API)',
+        retrievedAt,
+        hospitals,
+      };
+    } catch {
+      // Try next Overpass mirror or Nominatim fallback
+    } finally {
+      clearTimeout(timeout);
     }
+  }
 
-    const json = (await res.json()) as { elements?: OsmElement[] };
-    const hospitals = parseOverpassElements(
-      json.elements ?? [],
-      resolved.lat,
-      resolved.lng,
-      retrievedAt
+  // Secondary zero-cost verified OpenStreetMap fallback: Nominatim bounded hospital search
+  const latDelta = params.radiusKm / 111;
+  const lngDelta = params.radiusKm / (111 * Math.cos((resolved.lat * Math.PI) / 180));
+  const viewbox = [
+    (resolved.lng - lngDelta).toFixed(4),
+    (resolved.lat + latDelta).toFixed(4),
+    (resolved.lng + lngDelta).toFixed(4),
+    (resolved.lat - latDelta).toFixed(4),
+  ].join(',');
+
+  const nomController = new AbortController();
+  const nomTimeout = setTimeout(() => nomController.abort(), 8000);
+  try {
+    const nomRes = await fetchImpl(
+      `${NOMINATIM_URL}?format=jsonv2&q=hospital&viewbox=${encodeURIComponent(
+        viewbox
+      )}&bounded=1&addressdetails=1&extratags=1&limit=15`,
+      {
+        headers: {
+          Accept: 'application/json',
+          'User-Agent': 'MediSense-AI-HospitalDirectory/2.0 (https://github.com/Ansh339412/Medisense-Ai)',
+        },
+        signal: nomController.signal,
+      }
     );
 
-    return {
-      locationLabel: resolved.label,
-      center: { lat: resolved.lat, lng: resolved.lng },
-      radiusKm: params.radiusKm,
-      provider: 'openstreetmap_overpass',
-      sourceAttribution: 'OpenStreetMap contributors (Overpass API)',
-      retrievedAt,
-      hospitals,
-    };
+    if (nomRes.ok) {
+      const items = (await nomRes.json()) as Array<{
+        place_id?: number;
+        osm_id?: number;
+        osm_type?: string;
+        name?: string;
+        display_name?: string;
+        lat?: string;
+        lon?: string;
+        extratags?: Record<string, string>;
+      }>;
+
+      const hospitals: HospitalRecord[] = items
+        .filter((item) => item.lat && item.lon && (item.name || item.display_name))
+        .map((item) => {
+          const lat = Number.parseFloat(item.lat!);
+          const lng = Number.parseFloat(item.lon!);
+          const extra = item.extratags ?? {};
+          const emergencyTag = extra.emergency?.toLowerCase().trim();
+          const emergencyServiceStatus: HospitalRecord['emergencyServiceStatus'] =
+            emergencyTag === 'yes'
+              ? 'reported_yes'
+              : emergencyTag === 'no'
+                ? 'reported_no'
+                : 'unverified';
+          const contactPhone = (extra.phone ?? extra['contact:phone'] ?? '').trim() || null;
+          const rawWebsite = (extra.website ?? extra['contact:website'] ?? '').trim();
+          const website =
+            rawWebsite.startsWith('https://') || rawWebsite.startsWith('http://')
+              ? rawWebsite
+              : null;
+
+          return {
+            id: `osm-nom-${item.place_id ?? item.osm_id ?? `${lat}-${lng}`}`,
+            name: (item.name || item.display_name!.split(',')[0] || 'Hospital').slice(0, 140),
+            address: (item.display_name ?? 'Verify address via map directions').slice(0, 240),
+            coordinates: { lat, lng },
+            distanceKm: haversineDistanceKm(resolved.lat, resolved.lng, lat, lng),
+            directionsUrl: buildDirectionsUrl(lat, lng),
+            contactPhone,
+            website,
+            specialties: (extra['healthcare:speciality'] ?? '')
+              .split(/[;,]/)
+              .map((s) => s.trim().replace(/_/g, ' '))
+              .filter(Boolean)
+              .slice(0, 5),
+            emergencyServiceStatus,
+            verificationStatus: 'openstreetmap_verified' as const,
+            sourceAttribution: 'OpenStreetMap contributors (Nominatim)',
+            lastUpdated: retrievedAt,
+          };
+        })
+        .filter((h) => h.distanceKm <= params.radiusKm + 5)
+        .sort((a, b) => a.distanceKm - b.distanceKm);
+
+      return {
+        locationLabel: resolved.label,
+        center: { lat: resolved.lat, lng: resolved.lng },
+        radiusKm: params.radiusKm,
+        provider: 'openstreetmap_overpass',
+        sourceAttribution: 'OpenStreetMap contributors (Nominatim)',
+        retrievedAt,
+        hospitals,
+      };
+    }
   } catch {
-    return {
-      locationLabel: resolved.label,
-      center: { lat: resolved.lat, lng: resolved.lng },
-      radiusKm: params.radiusKm,
-      provider: 'openstreetmap_overpass',
-      sourceAttribution: 'OpenStreetMap contributors (Overpass API)',
-      retrievedAt,
-      hospitals: [],
-      fallback: true,
-      message:
-        'Live hospital directory service is temporarily unreachable. MediSense AI never invents hospital names, addresses, or emergency availability. In an emergency in India, call 112 (ERSS) or 102 (National Ambulance Service).',
-    };
+    // Fall through to honest unavailable fallback
   } finally {
-    clearTimeout(timeout);
+    clearTimeout(nomTimeout);
   }
+
+  return {
+    locationLabel: resolved.label,
+    center: { lat: resolved.lat, lng: resolved.lng },
+    radiusKm: params.radiusKm,
+    provider: 'openstreetmap_overpass',
+    sourceAttribution: 'OpenStreetMap contributors',
+    retrievedAt,
+    hospitals: [],
+    fallback: true,
+    message:
+      'Live hospital directory service is temporarily unreachable. MediSense AI never invents hospital names, addresses, or emergency availability. In an emergency in India, call 112 (ERSS) or 102 (National Ambulance Service).',
+  };
 }

@@ -91,6 +91,7 @@ export function createApp(options: AppOptions = {}) {
       },
       frameguard: { action: 'deny' },
       referrerPolicy: { policy: 'no-referrer' },
+      crossOriginResourcePolicy: { policy: 'cross-origin' },
       noSniff: true,
     })
   );
