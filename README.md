@@ -5,7 +5,7 @@ MediSense AI is an AI-assisted healthcare assessment platform designed to help u
 
 The project aims to combine artificial intelligence with explainable, rule-based emergency detection to make preliminary health assessments more understandable, accessible, and safety-conscious.
 
-> **Project status:** Hackathon MVP / Prototype  
+ 
 > **Domain:** Healthcare Technology · Artificial Intelligence · Health Informatics
 
 ---
@@ -103,19 +103,18 @@ Update this section to match the technologies actually present in the repository
 
 | Component | Technology |
 |---|---|
-| Frontend | Add implemented framework |
-| Backend | Add implemented framework |
-| AI Integration | Add actual AI provider/model |
-| Database | Add actual database, if used |
-| Deployment | Add actual hosting platform |
+| Frontend |React+Typescript+Vite|
+| Backend |Supabase|
+| AI Integration |Google Gemini(if required)|
+| Deployment |Github Pages Used|
 
 ## 🚀 Getting Started
 
 ### Prerequisites
 
 - Git
-- Node.js (if the project uses Node.js)
-- npm (if applicable)
+- Node.js 
+- npm 
 - Required API credentials for configured external services
 
 ### Installation
@@ -123,7 +122,7 @@ Update this section to match the technologies actually present in the repository
 Clone the repository:
 
 ```bash
-git clone YOUR_REPOSITORY_URL
+git clone https://github.com/Ansh339412/Medisense-Ai
 ```
 
 Navigate into the project:
@@ -196,8 +195,6 @@ Potential areas for further development include:
 - Clinical expert review and validation.
 
 ## 👨‍💻 Development
-
-MediSense AI is being developed as a hackathon prototype with an emphasis on exploring how AI and deterministic safety mechanisms can work together in healthcare applications.
 
 The project is intended to demonstrate responsible AI integration, explainable decision-making, and user-centered healthcare technology.
 
