@@ -284,14 +284,15 @@ export async function searchNearbyHospitals(
     }
   }
 
-  // Primary zero-cost verified mapping provider: OpenStreetMap Overpass API (with mirror failover)
-  const overpassQuery = `[out:json][timeout:10];(node["amenity"="hospital"](around:${radiusMeters},${resolved.lat},${resolved.lng});way["amenity"="hospital"](around:${radiusMeters},${resolved.lat},${resolved.lng});relation["amenity"="hospital"](around:${radiusMeters},${resolved.lat},${resolved.lng});node["amenity"="clinic"](around:${radiusMeters},${resolved.lat},${resolved.lng}););out center meta;`;
+  // Run OpenStreetMap Overpass (4s fast cap) and Nominatim bounded search (5s cap) IN PARALLEL
+  // so cloud deployments respond in ~1-3 seconds instead of timing out sequentially.
+  const overpassQuery = `[out:json][timeout:4];(node["amenity"="hospital"](around:${radiusMeters},${resolved.lat},${resolved.lng});way["amenity"="hospital"](around:${radiusMeters},${resolved.lat},${resolved.lng});node["amenity"="clinic"](around:${radiusMeters},${resolved.lat},${resolved.lng}););out center meta;`;
 
-  for (const overpassEndpoint of OVERPASS_ENDPOINTS) {
+  const fetchOverpass = async (): Promise<HospitalRecord[]> => {
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 8000);
+    const timeout = setTimeout(() => controller.abort(), 4000);
     try {
-      const res = await fetchImpl(overpassEndpoint, {
+      const res = await fetchImpl(OVERPASS_ENDPOINTS[0]!, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/x-www-form-urlencoded',
@@ -300,64 +301,44 @@ export async function searchNearbyHospitals(
         body: `data=${encodeURIComponent(overpassQuery)}`,
         signal: controller.signal,
       });
-
-      if (!res.ok) continue;
-
+      if (!res.ok) throw new Error(`Overpass ${res.status}`);
       const json = (await res.json()) as { elements?: OsmElement[] };
-      const hospitals = parseOverpassElements(
-        json.elements ?? [],
-        resolved.lat,
-        resolved.lng,
-        retrievedAt
-      );
-
-      return {
-        locationLabel: resolved.label,
-        center: { lat: resolved.lat, lng: resolved.lng },
-        radiusKm: params.radiusKm,
-        provider: 'openstreetmap_overpass',
-        sourceAttribution: 'OpenStreetMap contributors (Overpass API)',
-        retrievedAt,
-        hospitals,
-      };
-    } catch {
-      // Try next Overpass mirror or Nominatim fallback
+      return parseOverpassElements(json.elements ?? [], resolved.lat, resolved.lng, retrievedAt);
     } finally {
       clearTimeout(timeout);
     }
-  }
+  };
 
-  // Secondary zero-cost verified OpenStreetMap fallback: Nominatim bounded hospital search
-  const latDelta = params.radiusKm / 111;
-  const lngDelta = params.radiusKm / (111 * Math.cos((resolved.lat * Math.PI) / 180));
-  const viewbox = [
-    (resolved.lng - lngDelta).toFixed(4),
-    (resolved.lat + latDelta).toFixed(4),
-    (resolved.lng + lngDelta).toFixed(4),
-    (resolved.lat - latDelta).toFixed(4),
-  ].join(',');
+  const fetchNominatim = async (): Promise<HospitalRecord[]> => {
+    const latDelta = params.radiusKm / 111;
+    const lngDelta = params.radiusKm / (111 * Math.cos((resolved.lat * Math.PI) / 180));
+    const viewbox = [
+      (resolved.lng - lngDelta).toFixed(4),
+      (resolved.lat + latDelta).toFixed(4),
+      (resolved.lng + lngDelta).toFixed(4),
+      (resolved.lat - latDelta).toFixed(4),
+    ].join(',');
 
-  const nomController = new AbortController();
-  const nomTimeout = setTimeout(() => nomController.abort(), 8000);
-  try {
-    const nomRes = await fetchImpl(
-      `${NOMINATIM_URL}?format=jsonv2&q=hospital&viewbox=${encodeURIComponent(
-        viewbox
-      )}&bounded=1&addressdetails=1&extratags=1&limit=15`,
-      {
-        headers: {
-          Accept: 'application/json',
-          'User-Agent': 'MediSense-AI-HospitalDirectory/2.0 (https://github.com/Ansh339412/Medisense-Ai)',
-        },
-        signal: nomController.signal,
-      }
-    );
-
-    if (nomRes.ok) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 5000);
+    try {
+      const nomRes = await fetchImpl(
+        `${NOMINATIM_URL}?format=jsonv2&q=hospital&viewbox=${encodeURIComponent(
+          viewbox
+        )}&bounded=1&addressdetails=1&extratags=1&limit=15`,
+        {
+          headers: {
+            Accept: 'application/json',
+            'User-Agent':
+              'MediSense-AI-HospitalDirectory/2.0 (https://github.com/Ansh339412/Medisense-Ai)',
+          },
+          signal: controller.signal,
+        }
+      );
+      if (!nomRes.ok) throw new Error(`Nominatim ${nomRes.status}`);
       const items = (await nomRes.json()) as Array<{
         place_id?: number;
         osm_id?: number;
-        osm_type?: string;
         name?: string;
         display_name?: string;
         lat?: string;
@@ -365,7 +346,7 @@ export async function searchNearbyHospitals(
         extratags?: Record<string, string>;
       }>;
 
-      const hospitals: HospitalRecord[] = items
+      return items
         .filter((item) => item.lat && item.lon && (item.name || item.display_name))
         .map((item) => {
           const lat = Number.parseFloat(item.lat!);
@@ -405,23 +386,47 @@ export async function searchNearbyHospitals(
             lastUpdated: retrievedAt,
           };
         })
-        .filter((h) => h.distanceKm <= params.radiusKm + 5)
-        .sort((a, b) => a.distanceKm - b.distanceKm);
-
-      return {
-        locationLabel: resolved.label,
-        center: { lat: resolved.lat, lng: resolved.lng },
-        radiusKm: params.radiusKm,
-        provider: 'openstreetmap_overpass',
-        sourceAttribution: 'OpenStreetMap contributors (Nominatim)',
-        retrievedAt,
-        hospitals,
-      };
+        .filter((h) => h.distanceKm <= params.radiusKm + 5);
+    } finally {
+      clearTimeout(timeout);
     }
-  } catch {
-    // Fall through to honest unavailable fallback
-  } finally {
-    clearTimeout(nomTimeout);
+  };
+
+  const [overpassSettled, nominatimSettled] = await Promise.allSettled([
+    fetchOverpass(),
+    fetchNominatim(),
+  ]);
+
+  const combined: HospitalRecord[] = [];
+  const seenKeys = new Set<string>();
+  const addUnique = (items: HospitalRecord[]) => {
+    for (const h of items) {
+      const key = `${h.name.toLowerCase()}-${h.coordinates.lat.toFixed(2)}-${h.coordinates.lng.toFixed(2)}`;
+      if (!seenKeys.has(key)) {
+        seenKeys.add(key);
+        combined.push(h);
+      }
+    }
+  };
+
+  const overpassOk = overpassSettled.status === 'fulfilled';
+  const nominatimOk = nominatimSettled.status === 'fulfilled';
+  if (overpassOk) addUnique(overpassSettled.value);
+  if (nominatimOk) addUnique(nominatimSettled.value);
+
+  if (overpassOk || nominatimOk) {
+    combined.sort((a, b) => a.distanceKm - b.distanceKm);
+    return {
+      locationLabel: resolved.label,
+      center: { lat: resolved.lat, lng: resolved.lng },
+      radiusKm: params.radiusKm,
+      provider: 'openstreetmap_overpass',
+      sourceAttribution: overpassOk
+        ? 'OpenStreetMap contributors (Overpass API & Nominatim)'
+        : 'OpenStreetMap contributors (Nominatim)',
+      retrievedAt,
+      hospitals: combined.slice(0, 20),
+    };
   }
 
   return {

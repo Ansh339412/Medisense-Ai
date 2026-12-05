@@ -70,6 +70,11 @@ export function HealthcareNavigationPage() {
   const [geoError, setGeoError] = useState('');
   const [searchError, setSearchError] = useState('');
   const [directoryData, setDirectoryData] = useState<HospitalSearchResponse | null>(null);
+  const [focusedCoords, setFocusedCoords] = useState<{ lat: number; lng: number; label: string }>({
+    lat: 31.95,
+    lng: 75.8667,
+    label: 'Talwara, Punjab, India',
+  });
 
   const runHospitalSearch = async (params: {
     location?: string;
@@ -87,6 +92,11 @@ export function HealthcareNavigationPage() {
         radiusKm: params.radius,
       });
       setDirectoryData(result);
+      setFocusedCoords({
+        lat: result.center.lat,
+        lng: result.center.lng,
+        label: result.locationLabel,
+      });
     } catch (err) {
       setSearchError(
         err instanceof Error ? err.message : 'Unable to query hospital directory right now.'
@@ -308,6 +318,34 @@ export function HealthcareNavigationPage() {
           </div>
         )}
 
+        {/* Embedded Interactive OpenStreetMap View */}
+        <div className="border border-slate-200 rounded-md overflow-hidden bg-slate-50">
+          <iframe
+            title={`Map centered on ${focusedCoords.label}`}
+            src={`https://www.openstreetmap.org/export/embed.html?bbox=${(
+              focusedCoords.lng - 0.12
+            ).toFixed(4)}%2C${(focusedCoords.lat - 0.08).toFixed(4)}%2C${(
+              focusedCoords.lng + 0.12
+            ).toFixed(4)}%2C${(focusedCoords.lat + 0.08).toFixed(4)}&layer=mapnik&marker=${focusedCoords.lat.toFixed(
+              5
+            )}%2C${focusedCoords.lng.toFixed(5)}`}
+            className="w-full h-64 sm:h-72 border-0"
+            loading="lazy"
+            referrerPolicy="no-referrer"
+          />
+          <div className="px-3 py-1.5 text-[11px] text-slate-600 flex items-center justify-between border-t border-slate-200 bg-white">
+            <span>Map pin: {focusedCoords.label}</span>
+            <a
+              href={`https://www.openstreetmap.org/?mlat=${focusedCoords.lat}&mlon=${focusedCoords.lng}#map=13/${focusedCoords.lat}/${focusedCoords.lng}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-teal-800 font-semibold hover:underline"
+            >
+              Open full map ↗
+            </a>
+          </div>
+        </div>
+
         {/* Verified Hospital Results */}
         {!loading && directoryData && directoryData.hospitals.length > 0 && (
           <div className="space-y-3">
@@ -339,6 +377,19 @@ export function HealthcareNavigationPage() {
                       <Badge variant="neutral" className="tabular-nums">
                         {h.distanceKm} km
                       </Badge>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setFocusedCoords({
+                            lat: h.coordinates.lat,
+                            lng: h.coordinates.lng,
+                            label: h.name,
+                          })
+                        }
+                        className="text-xs font-semibold text-slate-700 hover:text-teal-800 cursor-pointer"
+                      >
+                        Show on map
+                      </button>
                       <a
                         href={h.directionsUrl}
                         target="_blank"
