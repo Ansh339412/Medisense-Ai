@@ -1,48 +1,149 @@
 import { detectEmergencyKeywords } from '../engine/safetyEngine';
-import type { AiExplainerResponse, MedlinePlusResponse } from '../types/assessment';
+import type {
+  AiExplainerResponse,
+  HospitalSearchResponse,
+  MedlinePlusResponse,
+} from '../types/assessment';
 
 export interface HealthCheckResponse {
   status: string;
   service: string;
   aiConfigured: boolean;
+  hospitalProvider?: string;
   timestamp: string;
 }
 
+const DEFAULT_TIMEOUT_MS = 10_000;
+
+/**
+ * Resolves the configurable production API base URL.
+ * - Local dev & same-origin Vercel: '' (relative `/api/...`)
+ * - GitHub Pages with external Vercel API: set `VITE_API_BASE_URL=https://...`
+ */
+export function getApiBaseUrl(): string {
+  const raw = (import.meta.env?.VITE_API_BASE_URL ?? '').trim();
+  if (!raw) return '';
+  return raw.replace(/\/+$/, '');
+}
+
+export function buildApiUrl(path: string): string {
+  const base = getApiBaseUrl();
+  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+  return `${base}${normalizedPath}`;
+}
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit = {},
+  timeoutMs = DEFAULT_TIMEOUT_MS
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, {
+      ...init,
+      signal: controller.signal,
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function isValidHealthResponse(data: unknown): data is HealthCheckResponse {
+  if (!data || typeof data !== 'object') return false;
+  const obj = data as Record<string, unknown>;
+  return (
+    typeof obj.status === 'string' &&
+    typeof obj.aiConfigured === 'boolean' &&
+    typeof obj.timestamp === 'string'
+  );
+}
+
+function isValidAiResponse(data: unknown): data is AiExplainerResponse {
+  if (!data || typeof data !== 'object') return false;
+  const obj = data as Record<string, unknown>;
+  return (
+    typeof obj.answer === 'string' &&
+    typeof obj.aiConfigured === 'boolean' &&
+    (obj.mode === 'gemini' || obj.mode === 'fallback' || obj.mode === 'emergency_redirect') &&
+    typeof obj.disclaimer === 'string'
+  );
+}
+
+function isValidMedlineResponse(data: unknown): data is MedlinePlusResponse {
+  if (!data || typeof data !== 'object') return false;
+  const obj = data as Record<string, unknown>;
+  return (
+    typeof obj.query === 'string' &&
+    typeof obj.source === 'string' &&
+    Array.isArray(obj.results)
+  );
+}
+
+function isValidHospitalResponse(data: unknown): data is HospitalSearchResponse {
+  if (!data || typeof data !== 'object') return false;
+  const obj = data as Record<string, unknown>;
+  return (
+    typeof obj.locationLabel === 'string' &&
+    typeof obj.radiusKm === 'number' &&
+    Array.isArray(obj.hospitals)
+  );
+}
+
 export async function fetchApiHealth(): Promise<HealthCheckResponse> {
-  const response = await fetch('/api/health');
+  const response = await fetchWithTimeout(buildApiUrl('/api/health'), {}, 6000);
   const contentType = response.headers.get('content-type') ?? '';
   if (!response.ok || !contentType.includes('application/json')) {
-    throw new Error('Static host mode (no backend API).');
+    throw new Error('Backend API unavailable (offline static host mode).');
   }
-  return (await response.json()) as HealthCheckResponse;
+  const data: unknown = await response.json();
+  if (!isValidHealthResponse(data)) {
+    throw new Error('Unexpected API health response schema.');
+  }
+  return data;
 }
 
 export async function fetchMedlinePlusTopics(term: string): Promise<MedlinePlusResponse> {
   const cleanTerm = term.trim();
   try {
-    const response = await fetch(`/api/medlineplus?term=${encodeURIComponent(cleanTerm)}`);
+    const response = await fetchWithTimeout(
+      buildApiUrl(`/api/medlineplus?term=${encodeURIComponent(cleanTerm)}`)
+    );
     const contentType = response.headers.get('content-type') ?? '';
     if (!contentType.includes('application/json')) {
       throw new Error('STATIC_HOST_FALLBACK');
     }
-    const data = (await response.json()) as MedlinePlusResponse & { error?: string };
+    const data: unknown = await response.json();
     if (!response.ok) {
-      throw new Error(data.error ?? 'Unable to search health topics right now.');
+      const errMsg =
+        data && typeof data === 'object' && 'error' in data && typeof data.error === 'string'
+          ? data.error
+          : 'Unable to search health topics right now.';
+      throw new Error(errMsg);
+    }
+    if (!isValidMedlineResponse(data)) {
+      throw new Error('STATIC_HOST_FALLBACK');
     }
     return data;
   } catch (err) {
-    if (err instanceof Error && err.message !== 'STATIC_HOST_FALLBACK' && !err.message.includes('fetch')) {
+    if (
+      err instanceof Error &&
+      err.name !== 'AbortError' &&
+      err.message !== 'STATIC_HOST_FALLBACK' &&
+      !err.message.toLowerCase().includes('fetch') &&
+      !err.message.toLowerCase().includes('network')
+    ) {
       throw err;
     }
     return {
       query: cleanTerm,
       total: 0,
       source: 'MedlinePlus (U.S. National Library of Medicine, NIH)',
-      attribution: 'Live API proxy requires a Node/Vercel backend; running in static host mode.',
+      attribution: 'Offline educational mode — backend API unreachable.',
       results: [],
       fallback: true,
       message:
-        'Live MedlinePlus search requires the Node/Vercel API server and is unavailable on static GitHub Pages hosting. MediSense AI does not fabricate medical references — visit medlineplus.gov directly for verified NIH topics.',
+        'Live MedlinePlus search requires the MediSense AI API server (configure VITE_API_BASE_URL for GitHub Pages). MediSense AI never fabricates medical references — visit medlineplus.gov directly for verified NIH topics.',
     };
   }
 }
@@ -50,7 +151,7 @@ export async function fetchMedlinePlusTopics(term: string): Promise<MedlinePlusR
 export async function requestAiExplanation(question: string): Promise<AiExplainerResponse> {
   const trimmed = question.trim();
 
-  // Deterministic emergency check works even on static hosts with zero backend
+  // Deterministic emergency check works synchronously even when offline/static
   const emergencyMatches = detectEmergencyKeywords(trimmed);
   if (emergencyMatches.length > 0) {
     const first = emergencyMatches[0]!;
@@ -65,35 +166,111 @@ export async function requestAiExplanation(question: string): Promise<AiExplaine
   }
 
   try {
-    const response = await fetch('/api/ai-explainer', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        question: trimmed,
-        syntheticDemo: true,
-      }),
-    });
+    const response = await fetchWithTimeout(
+      buildApiUrl('/api/ai-explainer'),
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          question: trimmed,
+          syntheticDemo: true,
+        }),
+      },
+      12_000
+    );
     const contentType = response.headers.get('content-type') ?? '';
     if (!contentType.includes('application/json')) {
       throw new Error('STATIC_HOST_FALLBACK');
     }
-    const data = (await response.json()) as AiExplainerResponse & { error?: string };
+    const data: unknown = await response.json();
     if (!response.ok) {
-      throw new Error(data.error ?? 'Unable to process educational question.');
+      const errMsg =
+        data && typeof data === 'object' && 'error' in data && typeof data.error === 'string'
+          ? data.error
+          : 'Unable to process educational question.';
+      throw new Error(errMsg);
+    }
+    if (!isValidAiResponse(data)) {
+      throw new Error('STATIC_HOST_FALLBACK');
     }
     return data;
   } catch (err) {
-    if (err instanceof Error && err.message !== 'STATIC_HOST_FALLBACK' && !err.message.includes('fetch')) {
+    if (
+      err instanceof Error &&
+      err.name !== 'AbortError' &&
+      err.message !== 'STATIC_HOST_FALLBACK' &&
+      !err.message.toLowerCase().includes('fetch') &&
+      !err.message.toLowerCase().includes('network')
+    ) {
       throw err;
     }
     return {
       answer:
-        'MediSense AI is running in static offline educational mode (no server-side Gemini endpoint active). All core symptom structuring, deterministic emergency rules, consultation preparation, and local PDF export work fully in your browser without AI.',
+        'Offline Educational Mode: The backend AI service is currently unreachable or timed out. This is a static fallback notice — not a live AI response. All deterministic symptom checks, emergency safety rules, and local PDF consultation reports continue to work in your browser.',
       aiConfigured: false,
       mode: 'fallback',
       disclaimer:
-        'General health education only — NOT a medical diagnosis, treatment plan, or prescription.',
+        'Offline educational fallback — NOT a live AI response and NOT a medical diagnosis.',
       suggestedFollowUps: [],
+    };
+  }
+}
+
+export async function fetchNearbyHospitals(params: {
+  location?: string;
+  lat?: number;
+  lng?: number;
+  radiusKm: number;
+}): Promise<HospitalSearchResponse> {
+  const qs = new URLSearchParams();
+  if (params.location) qs.set('location', params.location.trim());
+  if (typeof params.lat === 'number') qs.set('lat', String(params.lat));
+  if (typeof params.lng === 'number') qs.set('lng', String(params.lng));
+  qs.set('radiusKm', String(params.radiusKm));
+
+  try {
+    const response = await fetchWithTimeout(
+      buildApiUrl(`/api/hospitals?${qs.toString()}`),
+      {},
+      12_000
+    );
+    const contentType = response.headers.get('content-type') ?? '';
+    if (!contentType.includes('application/json')) {
+      throw new Error('STATIC_HOST_FALLBACK');
+    }
+    const data: unknown = await response.json();
+    if (!response.ok) {
+      const errMsg =
+        data && typeof data === 'object' && 'error' in data && typeof data.error === 'string'
+          ? data.error
+          : 'Unable to search nearby hospitals right now.';
+      throw new Error(errMsg);
+    }
+    if (!isValidHospitalResponse(data)) {
+      throw new Error('STATIC_HOST_FALLBACK');
+    }
+    return data;
+  } catch (err) {
+    if (
+      err instanceof Error &&
+      err.name !== 'AbortError' &&
+      err.message !== 'STATIC_HOST_FALLBACK' &&
+      !err.message.toLowerCase().includes('fetch') &&
+      !err.message.toLowerCase().includes('network')
+    ) {
+      throw err;
+    }
+    return {
+      locationLabel: params.location ?? 'Selected location',
+      center: { lat: params.lat ?? 31.95, lng: params.lng ?? 75.8667 },
+      radiusKm: params.radiusKm,
+      provider: 'openstreetmap_overpass',
+      sourceAttribution: 'Offline mode — hospital discovery API unreachable',
+      retrievedAt: new Date().toISOString(),
+      hospitals: [],
+      fallback: true,
+      message:
+        'Live hospital discovery requires the MediSense AI API backend (configure VITE_API_BASE_URL when hosted on GitHub Pages). MediSense AI never fabricates hospital listings. In an emergency in India, call 112 (ERSS) or 102 (National Ambulance Service).',
     };
   }
 }

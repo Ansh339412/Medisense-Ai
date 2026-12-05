@@ -30,6 +30,10 @@ export const SYNTHETIC_ROUTINE_SCENARIO: SyntheticScenario = {
     onset: 'gradual',
     followUpAnswers: {
       'neuro-red-flags': 'no',
+      'meningeal-red-flags': 'no',
+      'frequency-previous-episodes': 'occasional-prior',
+      'medications-allergies': 'no',
+      'pregnancy-screening': 'no',
       'daily-functioning': 'minimal',
       'symptom-progression': 'stable',
     },

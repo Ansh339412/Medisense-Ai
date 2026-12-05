@@ -1,5 +1,5 @@
 import { motion } from 'framer-motion';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -11,9 +11,14 @@ import {
 } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { EmergencyGuidanceScreen } from '../components/EmergencyGuidanceScreen';
+import { Badge } from '../components/ui/Badge';
 import { useAssessment } from '../context/AssessmentContext';
 import { COUNTRIES } from '../data/countries';
-import { getRelevantFollowUpQuestions, SYMPTOM_CATALOG } from '../data/symptoms';
+import {
+  getRelevantFollowUpQuestions,
+  isSafetyScreeningQuestion,
+  SYMPTOM_CATALOG,
+} from '../data/symptoms';
 import { evaluateAssessment } from '../engine/safetyEngine';
 import type {
   AgeRange,
@@ -69,6 +74,14 @@ export function SymptomQuestionnairePage() {
   const [searchTerm, setSearchTerm] = useState('');
   const [validationError, setValidationError] = useState('');
 
+  // Synchronize step whenever GuidedDemoPage or another route navigates here with initialStep
+  useEffect(() => {
+    if (routeState?.initialStep) {
+      setStep(routeState.initialStep);
+      setValidationError('');
+    }
+  }, [location.key, routeState?.initialStep]);
+
   // Run deterministic safety check synchronously on every render so emergency warnings
   // interrupt immediately without waiting for any network or AI call.
   const liveSafetyCheck = useMemo(() => evaluateAssessment(assessment), [assessment]);
@@ -85,8 +98,8 @@ export function SymptomQuestionnairePage() {
   }, [searchTerm]);
 
   const followUpQuestions = useMemo(
-    () => getRelevantFollowUpQuestions(assessment.selectedSymptomIds),
-    [assessment.selectedSymptomIds]
+    () => getRelevantFollowUpQuestions(assessment.selectedSymptomIds, assessment.ageRange),
+    [assessment.selectedSymptomIds, assessment.ageRange]
   );
 
   // Immediate emergency stop if any warning sign is detected
@@ -463,11 +476,24 @@ export function SymptomQuestionnairePage() {
         <div className="space-y-4">
           {followUpQuestions.map((q) => {
             const currentVal = assessment.followUpAnswers[q.id] ?? '';
+            const safetyCritical = isSafetyScreeningQuestion(q);
+            const statusLabel =
+              currentVal === 'skipped'
+                ? 'Skipped'
+                : currentVal
+                  ? 'Answered'
+                  : 'Unanswered';
             return (
               <div key={q.id} className="clinical-card p-5 space-y-3">
                 <div className="flex items-start justify-between gap-3">
                   <div>
-                    <h2 className="text-base font-semibold text-[#0B1F3A]">{q.question}</h2>
+                    <div className="flex flex-wrap items-center gap-2 mb-1">
+                      {safetyCritical && <Badge variant="urgent">Safety Check</Badge>}
+                      <Badge variant={currentVal && currentVal !== 'skipped' ? 'routine' : 'neutral'}>
+                        {statusLabel}
+                      </Badge>
+                    </div>
+                    <h2 className="text-base font-semibold text-slate-900">{q.question}</h2>
                     {q.helperText && <p className="text-xs text-slate-500 mt-1">{q.helperText}</p>}
                   </div>
                   <button

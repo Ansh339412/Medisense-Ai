@@ -224,4 +224,57 @@ describe('MediSense AI API — Security & Validation Suite', () => {
     expect(res.body.answer).toContain('systolic');
     expect(JSON.stringify(res.body)).not.toContain('SYNTHETIC_KEY_FOR_MALFORMED_TEST');
   });
+
+  it('allows the production GitHub Pages origin in default CORS configuration', async () => {
+    const app = createApp();
+    const res = await request(app)
+      .get('/api/health')
+      .set('Origin', 'https://ansh339412.github.io');
+    expect(res.status).toBe(200);
+    expect(res.headers['access-control-allow-origin']).toBe('https://ansh339412.github.io');
+  });
+
+  it('returns verified hospital records for Talwara / Mukerian / Hoshiarpur and handles upstream failures without fabricating data', async () => {
+    const mockOverpassFetch = (async () =>
+      new Response(
+        JSON.stringify({
+          elements: [
+            {
+              id: 1001,
+              type: 'node',
+              lat: 31.9512,
+              lon: 75.8691,
+              timestamp: '2026-06-01T10:00:00Z',
+              tags: {
+                name: 'BBMB Hospital Talwara',
+                amenity: 'hospital',
+                'addr:city': 'Talwara',
+                'addr:state': 'Punjab',
+                emergency: 'yes',
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )) as typeof fetch;
+
+    const app = createApp({ fetchImpl: mockOverpassFetch });
+    const okRes = await request(app).get('/api/hospitals?location=Talwara&radiusKm=25');
+    expect(okRes.status).toBe(200);
+    expect(okRes.body.hospitals).toHaveLength(1);
+    expect(okRes.body.hospitals[0].name).toBe('BBMB Hospital Talwara');
+    expect(okRes.body.hospitals[0].emergencyServiceStatus).toBe('reported_yes');
+    expect(okRes.body.hospitals[0].contactPhone).toBeNull();
+
+    // Upstream failure must return empty list + fallback notice (never fabricated hospitals)
+    const failingApp = createApp({
+      fetchImpl: (async () => {
+        throw new Error('Network error');
+      }) as typeof fetch,
+    });
+    const failRes = await request(failingApp).get('/api/hospitals?location=Mukerian&radiusKm=25');
+    expect(failRes.status).toBe(200);
+    expect(failRes.body.fallback).toBe(true);
+    expect(failRes.body.hospitals).toHaveLength(0);
+  });
 });

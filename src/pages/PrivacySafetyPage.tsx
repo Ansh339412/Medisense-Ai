@@ -73,14 +73,25 @@ export function PrivacySafetyPage() {
         </p>
         <div className="divide-y divide-slate-100 border border-slate-200 rounded-lg overflow-hidden">
           {EMERGENCY_RULE_REGISTRY.map((rule) => (
-            <div key={rule.id} className="p-3.5 bg-white">
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-semibold text-sm text-[#0B1F3A]">{rule.title}</span>
-                <span className="text-[11px] font-medium px-2 py-0.5 rounded bg-slate-100 text-slate-600">
-                  {rule.category}
+            <div key={rule.id} className="p-3.5 bg-white space-y-1">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-semibold text-sm text-slate-900">
+                  {rule.title}{' '}
+                  <code className="text-[11px] font-normal text-slate-500">
+                    ({rule.id} v{rule.version})
+                  </code>
                 </span>
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[11px] font-medium px-2 py-0.5 rounded bg-slate-100 text-slate-700">
+                    {rule.clinicalCategory}
+                  </span>
+                  <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-amber-50 text-amber-900 border border-amber-200">
+                    Pending Clinical Approval
+                  </span>
+                </div>
               </div>
-              <p className="text-xs text-slate-600 mt-1">{rule.reason}</p>
+              <p className="text-xs text-slate-600">{rule.reason}</p>
+              <p className="text-[11px] text-slate-500">Reference: {rule.clinicalReference}</p>
             </div>
           ))}
         </div>

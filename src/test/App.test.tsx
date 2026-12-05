@@ -9,7 +9,7 @@ import { AssessmentProvider } from '../context/AssessmentContext';
 vi.mock('jspdf', () => {
   const saveMock = vi.fn();
   class MockJsPDF {
-    internal = { pageSize: { getWidth: () => 595 } };
+    internal = { pageSize: { getWidth: () => 595, getHeight: () => 842 } };
     setFillColor = vi.fn();
     rect = vi.fn();
     roundedRect = vi.fn();
@@ -74,14 +74,16 @@ describe('MediSense AI — Functional UI Integration Tests', () => {
     await user.click(skipButtons[0]!);
     await user.click(screen.getByRole('button', { name: /Generate Assessment Summary/i }));
 
-    // Results page — verify redesigned 6-section clinical report headings
+    // Results page — verify redesigned 12-section clinical report headings
     expect(await screen.findByText(/Structured Care & Consultation Guidance/i)).toBeInTheDocument();
-    expect(screen.getByRole('heading', { name: /A\. Assessment Overview/i })).toBeInTheDocument();
-    expect(screen.getByRole('heading', { name: /B\. Recommended Urgency/i })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: /1\. Assessment Summary/i })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: /2\. Recommended Urgency/i })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: /6\. Triggered Safety Rules/i })).toBeInTheDocument();
     expect(
-      screen.getByRole('heading', { name: /C\. Why This Recommendation Was Made/i })
+      screen.getByRole('heading', { name: /7\. Why Each Rule Was Triggered/i })
     ).toBeInTheDocument();
-    expect(screen.getByText(/rule-skipped-safety-screening/i)).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: /8\. Missing Information/i })).toBeInTheDocument();
+    expect(screen.getAllByText(/rule-skipped-safety-screening/i).length).toBeGreaterThan(0);
     expect(screen.getAllByText(/Headache, Fatigue or low energy/i).length).toBeGreaterThan(0);
     expect(screen.getByText(/Not a Medical Diagnosis:/i)).toBeInTheDocument();
 

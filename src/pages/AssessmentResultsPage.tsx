@@ -8,6 +8,7 @@ import {
   FileText,
   FlaskConical,
   Info,
+  PhoneCall,
   Printer,
   RotateCcw,
   Sparkles,
@@ -19,7 +20,11 @@ import { Badge, type BadgeVariant } from '../components/ui/Badge';
 import { Button } from '../components/ui/Button';
 import { useAssessment } from '../context/AssessmentContext';
 import { getCountryConfig } from '../data/countries';
-import { FOLLOW_UP_QUESTIONS, SYMPTOM_CATALOG } from '../data/symptoms';
+import {
+  getRelevantFollowUpQuestions,
+  isSafetyScreeningQuestion,
+  SYMPTOM_CATALOG,
+} from '../data/symptoms';
 import { requestAiExplanation } from '../services/api';
 import type { AiExplainerResponse, UrgencyCategory } from '../types/assessment';
 
@@ -62,6 +67,21 @@ const URGENCY_STYLES: Record<
     iconColor: 'text-slate-700',
   },
 };
+
+const REPORT_NAV = [
+  { href: '#sec-1-summary', label: '1. Assessment Summary' },
+  { href: '#sec-2-urgency', label: '2. Recommended Urgency' },
+  { href: '#sec-3-warnings', label: '3. Warning Indicators' },
+  { href: '#sec-4-symptoms', label: '4. Patient-Reported Symptoms' },
+  { href: '#sec-5-followups', label: '5. Follow-Up Responses' },
+  { href: '#sec-6-rules', label: '6. Triggered Safety Rules' },
+  { href: '#sec-7-reasoning', label: '7. Why Each Rule Triggered' },
+  { href: '#sec-8-missing', label: '8. Missing Information' },
+  { href: '#sec-9-uncertainty', label: '9. Clinical Uncertainty' },
+  { href: '#sec-10-next-steps', label: '10. Recommended Next Steps' },
+  { href: '#sec-11-emergency', label: '11. Emergency Escalation' },
+  { href: '#sec-12-limitations', label: '12. Limitations & Optional AI' },
+];
 
 export function AssessmentResultsPage() {
   const { assessment, evaluation, isSyntheticDemoSession, updateAssessment, resetSession } =
@@ -120,11 +140,13 @@ export function AssessmentResultsPage() {
   const symptomLabels = assessment.selectedSymptomIds.map(
     (id) => SYMPTOM_CATALOG.find((s) => s.id === id)?.label ?? id
   );
-  const answeredFollowUps = Object.entries(assessment.followUpAnswers).filter(
-    ([, val]) => val && val !== 'skipped'
+  const relevantQuestions = getRelevantFollowUpQuestions(
+    assessment.selectedSymptomIds,
+    assessment.ageRange
   );
+  const hasIncompleteScreening =
+    evaluation.unansweredSafetyQuestions.length > 0 || evaluation.skippedSafetyQuestions.length > 0;
 
-  // Sends ONLY abstracted, de-identified care-level & rule labels (never custom free-text notes or PII)
   const handleSimplifyRules = async () => {
     setPlainLanguageLoading(true);
     setPlainLanguageError('');
@@ -147,19 +169,12 @@ export function AssessmentResultsPage() {
     <div className="max-w-6xl mx-auto px-4 sm:px-6 py-10">
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
         {/* Desktop Sticky Report Outline */}
-        <aside className="hidden lg:block lg:col-span-3 sticky top-24 space-y-4 no-print">
+        <aside className="hidden lg:block lg:col-span-3 sticky top-24 space-y-3 no-print">
           <div className="text-xs font-bold uppercase tracking-wider text-slate-500">
-            Report Sections
+            Report Sections (12)
           </div>
-          <nav aria-label="Report sections" className="space-y-1 text-sm border-l border-slate-200">
-            {[
-              { href: '#section-overview', label: 'A. Assessment Overview' },
-              { href: '#section-urgency', label: 'B. Recommended Urgency' },
-              { href: '#section-why', label: 'C. Why This Was Made' },
-              { href: '#section-reported', label: 'D. Reported Information' },
-              { href: '#section-next-steps', label: 'E. Recommended Next Steps' },
-              { href: '#section-disclaimer', label: 'F. Plain Language & Disclaimer' },
-            ].map((item) => (
+          <nav aria-label="Report sections" className="space-y-0.5 text-xs border-l border-slate-200">
+            {REPORT_NAV.map((item) => (
               <a
                 key={item.href}
                 href={item.href}
@@ -171,14 +186,14 @@ export function AssessmentResultsPage() {
           </nav>
         </aside>
 
-        {/* Main Clinical Report Document */}
+        {/* Main 12-Section Clinical Report Document */}
         <article className="lg:col-span-9 bg-white border border-slate-200 rounded-lg divide-y divide-slate-200">
           {/* Document Header & Actions */}
           <header className="p-6 sm:p-8 flex flex-wrap items-start justify-between gap-4">
             <div className="space-y-1.5">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-xs font-bold uppercase tracking-wider text-teal-800">
-                  MediSense AI Health Report
+                  MediSense AI Deterministic Health Report
                 </span>
                 {isSyntheticDemoSession && (
                   <Badge variant="synthetic">
@@ -191,7 +206,7 @@ export function AssessmentResultsPage() {
                 Structured Care & Consultation Guidance
               </h1>
               <p className="text-xs text-slate-500 tabular-nums">
-                Generated {new Date(evaluation.evaluatedAt).toLocaleString()} • Session-only report
+                Evaluated {new Date(evaluation.evaluatedAt).toLocaleString()} • Session-only report
               </p>
             </div>
 
@@ -221,7 +236,6 @@ export function AssessmentResultsPage() {
             </div>
           </header>
 
-          {/* Synthetic Demo Disclosure (when active) */}
           {isSyntheticDemoSession && (
             <div className="px-6 sm:px-8 py-3 bg-slate-900 text-slate-100 text-xs flex items-center gap-2">
               <FlaskConical className="w-4 h-4 text-teal-400 shrink-0" aria-hidden="true" />
@@ -232,18 +246,16 @@ export function AssessmentResultsPage() {
             </div>
           )}
 
-          {/* SECTION A: Assessment Overview */}
-          <section id="section-overview" className="p-6 sm:p-8 space-y-4 print-break-inside-avoid">
+          {/* 1. Assessment Summary */}
+          <section id="sec-1-summary" className="p-6 sm:p-8 space-y-4 print-break-inside-avoid">
             <h2 className="text-xs font-bold uppercase tracking-wider text-slate-500">
-              A. Assessment Overview
+              1. Assessment Summary
             </h2>
             <dl className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-sm">
               <div>
-                <dt className="text-xs text-slate-500">Status</dt>
+                <dt className="text-xs text-slate-500">Screening Status</dt>
                 <dd className="font-semibold text-slate-900 mt-0.5">
-                  {evaluation.skippedSafetyQuestions.length > 0
-                    ? 'Completed (partial screening)'
-                    : 'Completed'}
+                  {hasIncompleteScreening ? 'Incomplete safety screening' : 'Complete screening'}
                 </dd>
               </div>
               <div>
@@ -255,33 +267,29 @@ export function AssessmentResultsPage() {
               <div>
                 <dt className="text-xs text-slate-500">Severity / Onset</dt>
                 <dd className="font-medium text-slate-900 mt-0.5 capitalize">
-                  {assessment.severity || '—'} / {assessment.onset || '—'}
+                  {assessment.severity || 'Not provided'} / {assessment.onset || 'Not provided'}
                 </dd>
               </div>
               <div>
                 <dt className="text-xs text-slate-500">Region & Age</dt>
                 <dd className="font-medium text-slate-900 mt-0.5">
-                  {country.name} • {assessment.ageRange || '—'}
+                  {country.name} • {assessment.ageRange || 'Not provided'}
                 </dd>
               </div>
             </dl>
-            <div className="text-sm">
-              <span className="text-xs text-slate-500 block">Main Reported Symptoms</span>
-              <span className="font-semibold text-slate-900">
-                {symptomLabels.length > 0 ? symptomLabels.join(', ') : 'Custom description only'}
-              </span>
-            </div>
           </section>
 
-          {/* SECTION B: Recommended Urgency */}
-          <section id="section-urgency" className="p-6 sm:p-8 space-y-4 print-break-inside-avoid">
+          {/* 2. Recommended Urgency */}
+          <section id="sec-2-urgency" className="p-6 sm:p-8 space-y-4 print-break-inside-avoid">
             <h2 className="text-xs font-bold uppercase tracking-wider text-slate-500">
-              B. Recommended Urgency (Prototype Category)
+              2. Recommended Urgency (Prototype Category)
             </h2>
-
-            <div className={`rounded-lg border p-5 space-y-3 ${urgencyStyle.container}`}>
+            <div className={`rounded-lg border p-5 space-y-2.5 ${urgencyStyle.container}`}>
               <div className="flex flex-wrap items-center gap-2.5">
-                <UrgencyIcon className={`w-5 h-5 shrink-0 ${urgencyStyle.iconColor}`} aria-hidden="true" />
+                <UrgencyIcon
+                  className={`w-5 h-5 shrink-0 ${urgencyStyle.iconColor}`}
+                  aria-hidden="true"
+                />
                 <Badge variant={urgencyStyle.badgeVariant}>{urgencyStyle.label}</Badge>
                 <h3 className="text-base sm:text-lg font-bold text-slate-900">
                   {evaluation.careLevelTitle}
@@ -289,56 +297,134 @@ export function AssessmentResultsPage() {
               </div>
               <p className="text-sm text-slate-800 leading-relaxed">{evaluation.careLevelSummary}</p>
               <p className="text-xs text-slate-600">
-                Prototype category based on deterministic rules — not a clinically validated
-                diagnosis or triage decision. If severe symptoms arise, call{' '}
-                <strong className="tabular-nums">{country.primaryEmergency.number}</strong>
-                {country.code === 'IN' ? ' (ERSS) or 102 (Ambulance)' : ''}.
+                Deterministic prototype category — not a clinically validated diagnosis or triage
+                decision. All underlying rules are marked <strong>Pending Clinical Approval</strong>.
               </p>
             </div>
+          </section>
 
-            {evaluation.skippedSafetyQuestions.length > 0 && (
-              <Alert tone="caution" role="alert" title="Incomplete Safety Screening">
-                You skipped {evaluation.skippedSafetyQuestions.length} safety follow-up question(s).
-                Because warning signs could not be fully checked, consider consulting a clinician
-                and seek immediate emergency care ({country.primaryEmergency.number}) if severe
-                symptoms are present.
-              </Alert>
-            )}
-
-            {evaluation.inputWarnings.length > 0 && (
-              <Alert tone="neutral" role="note" title="Input Validation Notes">
-                <ul className="list-disc pl-4 space-y-0.5 text-xs">
-                  {evaluation.inputWarnings.map((w) => (
-                    <li key={w}>{w}</li>
+          {/* 3. Warning Indicators */}
+          <section id="sec-3-warnings" className="p-6 sm:p-8 space-y-3 print-break-inside-avoid">
+            <h2 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+              3. Warning Indicators
+            </h2>
+            <p className="text-sm text-slate-700">
+              Active emergency warning rules triggered:{' '}
+              <strong>{evaluation.triggeredWarnings.length}</strong>.{' '}
+              {hasIncompleteScreening
+                ? 'Because one or more relevant safety-critical questions were unanswered or skipped, absence of triggered emergency rules cannot be interpreted as reassuring.'
+                : 'No predefined emergency rules were triggered by the answers provided; however, absence of listed signs does not guarantee safety.'}
+            </p>
+            {evaluation.contextualKeywordNotes.length > 0 && (
+              <Alert tone="neutral" role="note" title="Supplementary Free-Text Context Notes">
+                <ul className="list-disc pl-4 space-y-1 text-xs">
+                  {evaluation.contextualKeywordNotes.map((note) => (
+                    <li key={note}>{note}</li>
                   ))}
                 </ul>
               </Alert>
             )}
           </section>
 
-          {/* SECTION C: Why This Recommendation Was Made */}
-          <section id="section-why" className="p-6 sm:p-8 space-y-4 print-break-inside-avoid">
-            <div>
-              <h2 className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                C. Why This Recommendation Was Made
-              </h2>
-              <p className="text-xs text-slate-600 mt-1">
-                Exact reported inputs and deterministic rules that produced this recommendation.
-                No symptoms, risk factors, or answers are invented.
-              </p>
-            </div>
+          {/* 4. Patient-Reported Symptoms */}
+          <section id="sec-4-symptoms" className="p-6 sm:p-8 space-y-3 print-break-inside-avoid">
+            <h2 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+              4. Patient-Reported Symptoms
+            </h2>
+            <p className="text-sm font-semibold text-slate-900">
+              {symptomLabels.length > 0 ? symptomLabels.join(', ') : 'Custom description only'}
+            </p>
+            {assessment.customSymptomNotes.trim() && (
+              <div className="bg-slate-50 border border-slate-200 rounded-md p-3.5 text-sm text-slate-800">
+                <span className="text-xs font-semibold text-slate-500 block mb-1">
+                  Additional Notes Provided
+                </span>
+                {assessment.customSymptomNotes}
+              </div>
+            )}
+          </section>
 
+          {/* 5. Relevant Follow-Up Responses */}
+          <section id="sec-5-followups" className="p-6 sm:p-8 space-y-3 print-break-inside-avoid">
+            <h2 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+              5. Relevant Follow-Up Responses
+            </h2>
+            <div className="divide-y divide-slate-200 border border-slate-200 rounded-md overflow-hidden">
+              {relevantQuestions.map((q) => {
+                const state = evaluation.followUpAnswerStates[q.id] ?? 'unanswered';
+                const rawVal = assessment.followUpAnswers[q.id];
+                const optionLabel = q.options.find((o) => o.value === rawVal)?.label;
+                const safetyCritical = isSafetyScreeningQuestion(q);
+
+                return (
+                  <div key={q.id} className="p-3.5 bg-white flex flex-col sm:flex-row sm:items-start justify-between gap-2 text-xs sm:text-sm">
+                    <div className="space-y-0.5">
+                      <div className="text-slate-700 font-medium">{q.question}</div>
+                      <div className="text-slate-900 font-semibold">
+                        {state === 'answered' && (optionLabel ?? rawVal)}
+                        {state === 'skipped' && (
+                          <span className="text-amber-800">Explicitly skipped by user</span>
+                        )}
+                        {state === 'unanswered' && (
+                          <span className="text-amber-800">Not answered</span>
+                        )}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {safetyCritical && <Badge variant="neutral">Safety Check</Badge>}
+                      <Badge
+                        variant={
+                          state === 'answered' ? 'routine' : safetyCritical ? 'urgent' : 'neutral'
+                        }
+                      >
+                        {state === 'answered'
+                          ? 'Answered'
+                          : state === 'skipped'
+                            ? 'Skipped'
+                            : 'Unanswered'}
+                      </Badge>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* 6. Triggered Safety Rules */}
+          <section id="sec-6-rules" className="p-6 sm:p-8 space-y-3 print-break-inside-avoid">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                6. Triggered Safety Rules
+              </h2>
+              <Badge variant="urgent">All Rules: Pending Clinical Approval</Badge>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {evaluation.triggeredRules.map((rule) => (
+                <div
+                  key={`${rule.ruleId}-chip`}
+                  className="inline-flex items-center gap-2 px-3 py-1.5 rounded-md border border-slate-200 bg-slate-50 text-xs"
+                >
+                  <code className="font-semibold text-slate-900">{rule.ruleId}</code>
+                  <span className="text-slate-500">v{rule.version}</span>
+                  <span className="text-slate-600">({rule.category})</span>
+                </div>
+              ))}
+            </div>
+          </section>
+
+          {/* 7. Why Each Rule Was Triggered */}
+          <section id="sec-7-reasoning" className="p-6 sm:p-8 space-y-3 print-break-inside-avoid">
+            <h2 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+              7. Why Each Rule Was Triggered
+            </h2>
             <div className="divide-y divide-slate-200 border border-slate-200 rounded-md overflow-hidden">
               {evaluation.triggeredRules.map((rule) => (
                 <div key={`${rule.ruleId}-${rule.matchedInput}`} className="p-4 bg-white space-y-1.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-sm font-semibold text-slate-900">{rule.matchedInput}</span>
-                    <div className="flex items-center gap-2">
-                      <span className="text-[11px] font-medium text-slate-500">{rule.category}</span>
-                      <code className="text-[11px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200">
-                        {rule.ruleId}
-                      </code>
-                    </div>
+                    <code className="text-[11px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200">
+                      {rule.ruleId} • {rule.reviewerStatus.replace(/_/g, ' ')}
+                    </code>
                   </div>
                   <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
                     {rule.explanation}
@@ -348,124 +434,175 @@ export function AssessmentResultsPage() {
             </div>
           </section>
 
-          {/* SECTION D: Symptoms & Reported Information vs. Educational Context */}
-          <section id="section-reported" className="p-6 sm:p-8 space-y-5 print-break-inside-avoid">
+          {/* 8. Missing Information */}
+          <section id="sec-8-missing" className="p-6 sm:p-8 space-y-3 print-break-inside-avoid">
             <h2 className="text-xs font-bold uppercase tracking-wider text-slate-500">
-              D. Symptoms & Reported Information
+              8. Missing Information & Incomplete Screening
             </h2>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-              {/* User-Provided Information */}
+            {evaluation.unansweredSafetyQuestions.length === 0 &&
+            evaluation.skippedSafetyQuestions.length === 0 &&
+            evaluation.inputWarnings.length === 0 ? (
+              <p className="text-sm text-slate-700">
+                All relevant safety-critical screening questions were answered and no invalid inputs
+                were detected.
+              </p>
+            ) : (
               <div className="space-y-3">
-                <h3 className="text-sm font-semibold text-slate-900 border-b border-slate-200 pb-1.5">
-                  User-Reported Information
-                </h3>
-                <div className="text-sm space-y-2 text-slate-700">
-                  <div>
-                    <span className="text-xs text-slate-500 block">Selected Symptoms</span>
-                    <span className="font-medium text-slate-900">
-                      {symptomLabels.length > 0 ? symptomLabels.join(', ') : 'None selected'}
-                    </span>
-                  </div>
-                  {assessment.customSymptomNotes.trim() && (
-                    <div>
-                      <span className="text-xs text-slate-500 block">Additional Notes</span>
-                      <p className="text-slate-800">{assessment.customSymptomNotes}</p>
-                    </div>
-                  )}
-                  {answeredFollowUps.length > 0 && (
-                    <div className="pt-1">
-                      <span className="text-xs text-slate-500 block mb-1">Follow-Up Answers</span>
-                      <ul className="space-y-1.5 text-xs">
-                        {answeredFollowUps.map(([qId, val]) => {
-                          const q = FOLLOW_UP_QUESTIONS.find((item) => item.id === qId);
-                          const opt = q?.options.find((o) => o.value === val);
-                          return (
-                            <li key={qId} className="bg-slate-50 rounded p-2 border border-slate-200">
-                              <div className="text-slate-600">{q?.question ?? qId}</div>
-                              <div className="font-semibold text-slate-900 mt-0.5">
-                                {opt?.label ?? val}
-                              </div>
-                            </li>
-                          );
-                        })}
-                      </ul>
-                    </div>
-                  )}
-                </div>
+                {evaluation.unansweredSafetyQuestions.length > 0 && (
+                  <Alert
+                    tone="caution"
+                    role="alert"
+                    title={`Unanswered Safety-Critical Questions (${evaluation.unansweredSafetyQuestions.length})`}
+                  >
+                    <p className="text-xs mb-1.5">
+                      These questions were left unanswered and are never treated as &ldquo;No&rdquo;:
+                    </p>
+                    <ul className="list-disc pl-4 space-y-0.5 text-xs">
+                      {evaluation.unansweredSafetyQuestions.map((q) => (
+                        <li key={q}>{q}</li>
+                      ))}
+                    </ul>
+                  </Alert>
+                )}
+
+                {evaluation.skippedSafetyQuestions.length > 0 && (
+                  <Alert
+                    tone="caution"
+                    role="alert"
+                    title={`Explicitly Skipped Safety-Critical Questions (${evaluation.skippedSafetyQuestions.length})`}
+                  >
+                    <ul className="list-disc pl-4 space-y-0.5 text-xs">
+                      {evaluation.skippedSafetyQuestions.map((q) => (
+                        <li key={q}>{q}</li>
+                      ))}
+                    </ul>
+                  </Alert>
+                )}
+
+                {evaluation.inputWarnings.length > 0 && (
+                  <Alert tone="neutral" role="note" title="Input Validation Notices">
+                    <ul className="list-disc pl-4 space-y-0.5 text-xs">
+                      {evaluation.inputWarnings.map((w) => (
+                        <li key={w}>{w}</li>
+                      ))}
+                    </ul>
+                  </Alert>
+                )}
               </div>
+            )}
+          </section>
 
-              {/* Educational Context (Clearly Distinguished) */}
-              <div className="space-y-3">
-                <h3 className="text-sm font-semibold text-slate-900 border-b border-slate-200 pb-1.5">
-                  General Educational Categories (Not Diagnoses)
-                </h3>
-                <p className="text-xs text-slate-500">
-                  Broad educational categories clinicians commonly consider for these symptom types—never
-                  a diagnosis or probability estimate.
+          {/* 9. Clinical Uncertainty */}
+          <section id="sec-9-uncertainty" className="p-6 sm:p-8 space-y-3 print-break-inside-avoid">
+            <h2 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+              9. Clinical Uncertainty & Educational Context (Non-Diagnostic)
+            </h2>
+            <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+              Many overlapping health conditions can present with similar symptoms. MediSense AI
+              does not assign disease probabilities or rule out serious conditions. Broad
+              educational categories often reviewed by clinicians for these symptom types include:
+            </p>
+            <ul className="space-y-1 text-sm text-slate-700 list-disc pl-5">
+              {evaluation.educationalCauseCategories.length > 0 ? (
+                evaluation.educationalCauseCategories.map((cat) => <li key={cat}>{cat}</li>)
+              ) : (
+                <li className="text-slate-500">Discuss your reported notes directly with a clinician.</li>
+              )}
+            </ul>
+            <Link
+              to="/library"
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-teal-800 hover:underline pt-1 no-print"
+            >
+              <BookOpen className="w-3.5 h-3.5" aria-hidden="true" />
+              Read verified NIH MedlinePlus articles
+            </Link>
+          </section>
+
+          {/* 10. Recommended Next Steps */}
+          <section id="sec-10-next-steps" className="p-6 sm:p-8 space-y-3 print-break-inside-avoid">
+            <h2 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+              10. Recommended Next Steps
+            </h2>
+            <p className="text-sm text-slate-700">
+              Share this structured summary with a licensed clinician. Suggested questions to bring
+              to your appointment:
+            </p>
+            <ul className="space-y-1.5 text-sm text-slate-700 list-disc pl-5">
+              {evaluation.clinicianQuestions.map((question) => (
+                <li key={question}>{question}</li>
+              ))}
+            </ul>
+            <div className="pt-2 flex flex-wrap gap-3 no-print">
+              <Link
+                to="/navigation"
+                className="text-xs font-semibold text-teal-800 hover:underline"
+              >
+                Find nearby verified hospitals →
+              </Link>
+              <Link
+                to="/consultation"
+                className="text-xs font-semibold text-teal-800 hover:underline"
+              >
+                Customize & export PDF report →
+              </Link>
+            </div>
+          </section>
+
+          {/* 11. Emergency Escalation Instructions */}
+          <section id="sec-11-emergency" className="p-6 sm:p-8 space-y-3 print-break-inside-avoid">
+            <h2 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+              11. Emergency Escalation Instructions
+            </h2>
+            <div className="bg-red-50/70 border border-red-200 rounded-md p-4 flex items-start gap-3 text-sm text-slate-800">
+              <PhoneCall className="w-4 h-4 text-red-700 shrink-0 mt-0.5" aria-hidden="true" />
+              <div className="space-y-1">
+                <p>
+                  Seek immediate emergency care in <strong>{country.name}</strong> by dialing{' '}
+                  <strong className="text-red-800 tabular-nums">
+                    {country.primaryEmergency.number}
+                  </strong>
+                  {country.code === 'IN' && (
+                    <>
+                      {' '}
+                      (ERSS) or <strong className="text-red-800 tabular-nums">102</strong> (National
+                      Ambulance Service)
+                    </>
+                  )}{' '}
+                  if you develop severe breathing trouble, crushing/spreading chest pain, sudden
+                  facial drooping, one-sided weakness, speech/vision trouble, seizure, stiff neck
+                  with fever, uncontrolled bleeding, airway swelling, or sudden worsening.
                 </p>
-                <ul className="space-y-1.5 text-sm text-slate-700 list-disc pl-5">
-                  {evaluation.educationalCauseCategories.length > 0 ? (
-                    evaluation.educationalCauseCategories.map((cat) => <li key={cat}>{cat}</li>)
-                  ) : (
-                    <li className="text-slate-500">Discuss your reported notes with a clinician.</li>
-                  )}
-                </ul>
-                <Link
-                  to="/library"
-                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-teal-800 hover:underline pt-1 no-print"
-                >
-                  <BookOpen className="w-3.5 h-3.5" aria-hidden="true" />
-                  Read verified NIH MedlinePlus articles
-                </Link>
+                <p className="text-xs text-slate-600">
+                  MediSense AI cannot dispatch an ambulance or contact emergency services on your
+                  behalf.
+                </p>
               </div>
             </div>
           </section>
 
-          {/* SECTION E: Recommended Next Steps */}
-          <section id="section-next-steps" className="p-6 sm:p-8 space-y-4 print-break-inside-avoid">
-            <h2 className="text-xs font-bold uppercase tracking-wider text-slate-500">
-              E. Recommended Next Steps
-            </h2>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6 text-sm">
-              <div className="space-y-2">
-                <h3 className="font-semibold text-slate-900">Questions to Share with a Clinician</h3>
-                <ul className="space-y-1.5 text-slate-700 list-disc pl-5">
-                  {evaluation.clinicianQuestions.map((question) => (
-                    <li key={question}>{question}</li>
-                  ))}
-                </ul>
-              </div>
-
-              <div className="space-y-2">
-                <h3 className="font-semibold text-slate-900">When to Escalate Immediately</h3>
-                <p className="text-slate-700 leading-relaxed">
-                  Call <strong className="tabular-nums">{country.primaryEmergency.number}</strong>
-                  {country.code === 'IN' ? ' (ERSS) or 102 (Ambulance)' : ''} immediately if you
-                  develop severe breathing trouble, severe or spreading chest pain, sudden facial
-                  drooping, one-sided weakness, speech/vision trouble, uncontrolled bleeding,
-                  airway swelling, or sudden worsening.
-                </p>
-                <p className="text-xs text-slate-500">
-                  Do not start, stop, or adjust prescribed medications without consulting a
-                  qualified healthcare professional.
-                </p>
-              </div>
+          {/* 12. Medical Limitations & Optional AI Readability Aid (Clearly Separated) */}
+          <section id="sec-12-limitations" className="p-6 sm:p-8 space-y-5 bg-slate-50/70">
+            <div className="space-y-2">
+              <h2 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                12. Medical Limitations & Disclaimer
+              </h2>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                <strong className="text-slate-900">Not a Medical Diagnosis:</strong> MediSense AI
+                is an informational prototype for symptom structuring and consultation preparation.
+                It is not clinically validated, is not a certified medical device, does not prescribe
+                medications, and does not replace evaluation by a licensed healthcare professional.
+              </p>
             </div>
-          </section>
 
-          {/* SECTION F: Optional Plain-Language Explainer & Medical Disclaimer */}
-          <section id="section-disclaimer" className="p-6 sm:p-8 space-y-5 bg-slate-50/70">
-            <div className="space-y-3 no-print">
+            <div className="border-t border-slate-200 pt-4 space-y-3 no-print">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <h2 className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                    F. Optional Plain-Language Readability Aid
-                  </h2>
+                  <div className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                    Optional Plain-Language AI Readability Aid (Separate from Deterministic Engine)
+                  </div>
                   <p className="text-xs text-slate-600 mt-0.5">
-                    Optional helper that rewrites the rule categories above in simpler language.
-                    Sends no personal details or custom notes; never changes urgency.
+                    Sends only abstracted care-level and rule category names — never personal
+                    details or custom notes. Never alters urgency or rules.
                   </p>
                 </div>
                 <Button
@@ -488,18 +625,13 @@ export function AssessmentResultsPage() {
               {plainLanguageResult && (
                 <div className="bg-white border border-slate-200 rounded-md p-4 space-y-2 text-sm text-slate-700">
                   <div className="text-xs font-semibold text-slate-500 uppercase tracking-wider">
-                    Plain-Language Summary ({plainLanguageResult.mode})
+                    {plainLanguageResult.mode === 'gemini'
+                      ? 'Live AI Readability Explanation (Gemini)'
+                      : 'Offline Educational Fallback (Not Live AI)'}
                   </div>
                   <p className="leading-relaxed">{plainLanguageResult.answer}</p>
                 </div>
               )}
-            </div>
-
-            <div className="border-t border-slate-200 pt-4 text-xs text-slate-600 leading-relaxed">
-              <strong className="text-slate-900">Medical Disclaimer — Not a Medical Diagnosis:</strong>{' '}
-              MediSense AI is an informational prototype for symptom structuring and consultation
-              preparation. It is not a clinically validated medical device and does not replace
-              evaluation by a qualified healthcare professional.
             </div>
           </section>
         </article>

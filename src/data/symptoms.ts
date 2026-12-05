@@ -1,4 +1,4 @@
-import type { FollowUpQuestion, SymptomItem } from '../types/assessment';
+import type { AgeRange, FollowUpQuestion, SymptomItem } from '../types/assessment';
 
 export const SYMPTOM_CATALOG: SymptomItem[] = [
   // Emergency Warning Signs (explicitly selectable so users can report them accurately)
@@ -247,11 +247,13 @@ export const SYMPTOM_CATALOG: SymptomItem[] = [
 ];
 
 export const FOLLOW_UP_QUESTIONS: FollowUpQuestion[] = [
+  // Safety-screening conditional questions (primary structured emergency detection)
   {
     id: 'breathing-at-rest',
     symptomIds: ['cough', 'mild-shortness-of-breath', 'chest-discomfort-mild', 'sore-throat'],
+    domain: 'safety_screening',
     question: 'Are you having severe trouble breathing right now while resting, or struggling to speak full sentences?',
-    helperText: 'This helps our safety check determine whether immediate emergency care is needed.',
+    helperText: 'Safety screening question — helps determine whether immediate emergency care is needed.',
     options: [
       { value: 'no', label: 'No, breathing is manageable at rest' },
       { value: 'mild-effort', label: 'Slightly winded with activity only', elevatesCareLevel: 'prompt_medical_evaluation' },
@@ -260,13 +262,15 @@ export const FOLLOW_UP_QUESTIONS: FollowUpQuestion[] = [
         label: 'Yes, severe trouble breathing at rest',
         triggersEmergencyRuleId: 'emergency-breathing',
       },
+      { value: 'unknown', label: 'Not sure / Unable to tell', elevatesCareLevel: 'routine_primary_care' },
     ],
   },
   {
     id: 'chest-pain-characteristics',
     symptomIds: ['chest-discomfort-mild', 'palpitations', 'mild-shortness-of-breath'],
+    domain: 'safety_screening',
     question: 'Is the chest discomfort severe, crushing, persistent, or spreading to your arm, jaw, neck, or back?',
-    helperText: 'Promptly identifying cardiac warning signs is a critical safety step.',
+    helperText: 'Safety screening question — identifies potential cardiac warning signs.',
     options: [
       { value: 'no', label: 'No, it is mild and localized' },
       { value: 'worsening', label: 'It is recurring or worsening with exertion', elevatesCareLevel: 'urgent_care' },
@@ -275,68 +279,192 @@ export const FOLLOW_UP_QUESTIONS: FollowUpQuestion[] = [
         label: 'Yes, severe, crushing, or spreading pain',
         triggersEmergencyRuleId: 'emergency-chest-pain',
       },
+      { value: 'unknown', label: 'Not sure / Hard to describe', elevatesCareLevel: 'prompt_medical_evaluation' },
     ],
   },
   {
     id: 'neuro-red-flags',
     symptomIds: ['headache', 'dizziness'],
+    domain: 'safety_screening',
     question: 'Have you noticed any sudden facial drooping, one-sided weakness/numbness, confusion, or sudden vision/speech trouble?',
-    helperText: 'Sudden neurological changes require urgent emergency evaluation.',
+    helperText: 'Safety screening question — sudden neurological changes require emergency evaluation.',
     options: [
       { value: 'no', label: 'No neurological warning signs' },
       { value: 'worst-headache', label: 'Sudden "worst-ever" thunderclap headache', triggersEmergencyRuleId: 'emergency-stroke-neuro' },
       { value: 'yes-neuro', label: 'Yes, sudden weakness, drooping, or speech/vision change', triggersEmergencyRuleId: 'emergency-stroke-neuro' },
+      { value: 'unknown', label: 'Not sure / Difficult to assess', elevatesCareLevel: 'prompt_medical_evaluation' },
+    ],
+  },
+  {
+    id: 'meningeal-red-flags',
+    symptomIds: ['fever', 'headache', 'back-pain'],
+    domain: 'safety_screening',
+    question: 'Do you have a stiff neck alongside fever, severe sensitivity to light, or a new non-fading rash?',
+    helperText: 'Safety screening question — checks for potential acute central nervous system infection.',
+    options: [
+      { value: 'no', label: 'No stiff neck with fever or light sensitivity' },
+      {
+        value: 'yes-meningeal',
+        label: 'Yes, stiff neck with fever or severe light sensitivity',
+        triggersEmergencyRuleId: 'emergency-meningeal-infection',
+      },
+      { value: 'unknown', label: 'Not sure', elevatesCareLevel: 'routine_primary_care' },
     ],
   },
   {
     id: 'hydration-fluids',
     symptomIds: ['fever', 'nausea-vomiting', 'diarrhea', 'abdominal-discomfort'],
+    domain: 'safety_screening',
     question: 'Are you able to keep fluids down and stay hydrated?',
     helperText: 'Inability to keep fluids down can lead to dehydration requiring prompt care.',
     options: [
       { value: 'yes', label: 'Yes, drinking fluids normally' },
       { value: 'limited', label: 'Taking small sips only', elevatesCareLevel: 'prompt_medical_evaluation' },
       { value: 'no-fluids', label: 'Unable to keep fluids down for 12+ hours', elevatesCareLevel: 'urgent_care' },
+      { value: 'unknown', label: 'Not sure', elevatesCareLevel: 'routine_primary_care' },
     ],
   },
   {
     id: 'allergy-swelling',
     symptomIds: ['skin-rash'],
+    domain: 'safety_screening',
     question: 'Is the rash accompanied by swelling of the lips, tongue, face, or throat, or difficulty breathing?',
-    helperText: 'Swelling of the airway is a medical emergency.',
+    helperText: 'Safety screening question — swelling of the airway is a medical emergency.',
     options: [
       { value: 'no', label: 'No, skin symptoms only' },
       { value: 'spreading', label: 'Spreading quickly with fever', elevatesCareLevel: 'urgent_care' },
       { value: 'yes-airway', label: 'Yes, lip/tongue/throat swelling or breathing trouble', triggersEmergencyRuleId: 'emergency-anaphylaxis' },
+      { value: 'unknown', label: 'Not sure', elevatesCareLevel: 'prompt_medical_evaluation' },
+    ],
+  },
+
+  // Adaptive conditional clinical context questions (asked only when relevant)
+  {
+    id: 'body-region',
+    symptomIds: ['abdominal-discomfort', 'back-pain', 'body-aches', 'skin-rash'],
+    domain: 'body_region',
+    question: 'Which body region is primarily affected?',
+    helperText: 'Helps organize location details for a doctor consultation.',
+    options: [
+      { value: 'localized-single', label: 'One localized area' },
+      { value: 'upper-torso', label: 'Upper torso, neck, or shoulders' },
+      { value: 'lower-abdomen-back', label: 'Lower abdomen or lower back' },
+      { value: 'widespread', label: 'Multiple areas or widespread', elevatesCareLevel: 'routine_primary_care' },
+      { value: 'unknown', label: 'Not sure / Moves around' },
     ],
   },
   {
+    id: 'frequency-previous-episodes',
+    symptomIds: ['headache', 'dizziness', 'palpitations', 'abdominal-discomfort', 'back-pain'],
+    domain: 'frequency_episodes',
+    question: 'How often does this occur, and have you had similar episodes before?',
+    helperText: 'Distinguishing first-time symptoms from recurring patterns helps clinicians evaluate next steps.',
+    options: [
+      { value: 'first-time', label: 'First time experiencing this' },
+      { value: 'occasional-prior', label: 'Had similar mild episodes before' },
+      { value: 'frequent-recurring', label: 'Happening repeatedly or increasing in frequency', elevatesCareLevel: 'routine_primary_care' },
+      { value: 'unknown', label: 'Not sure' },
+    ],
+  },
+  {
+    id: 'medical-history-conditions',
+    symptomIds: ['chest-discomfort-mild', 'palpitations', 'mild-shortness-of-breath', 'fever', 'dizziness'],
+    domain: 'medical_history',
+    question: 'Do you have a known medical history of heart disease, asthma/COPD, diabetes, high blood pressure, or immune conditions?',
+    helperText: 'Underlying conditions can influence how promptly a clinician should review symptoms.',
+    options: [
+      { value: 'no', label: 'No known chronic conditions listed above' },
+      { value: 'yes-chronic', label: 'Yes, one or more listed conditions', elevatesCareLevel: 'prompt_medical_evaluation' },
+      { value: 'unknown', label: 'Not sure / Prefer not to specify' },
+    ],
+  },
+  {
+    id: 'medications-allergies',
+    symptomIds: ['skin-rash', 'dizziness', 'nausea-vomiting', 'palpitations', 'headache'],
+    domain: 'medications_allergies',
+    question: 'Did these symptoms start after a new medication, supplement, food, or known allergen exposure?',
+    helperText: 'Never stop a prescribed medication without consulting a clinician.',
+    options: [
+      { value: 'no', label: 'No recent change or exposure' },
+      { value: 'yes-new-med-or-allergen', label: 'Yes, started after a new medication or exposure', elevatesCareLevel: 'prompt_medical_evaluation' },
+      { value: 'unknown', label: 'Not sure' },
+    ],
+  },
+  {
+    id: 'family-history-cardiac',
+    symptomIds: ['chest-discomfort-mild', 'palpitations'],
+    domain: 'family_history',
+    question: 'Is there a family history of early heart disease or unexplained sudden cardiac events?',
+    helperText: 'Relevant context to share with a primary care clinician or cardiologist.',
+    options: [
+      { value: 'no', label: 'No known family history' },
+      { value: 'yes-family', label: 'Yes', elevatesCareLevel: 'routine_primary_care' },
+      { value: 'unknown', label: 'Unknown' },
+    ],
+  },
+  {
+    id: 'pregnancy-screening',
+    symptomIds: ['abdominal-discomfort', 'nausea-vomiting', 'dizziness', 'headache'],
+    ageRanges: ['18-29', '30-44'],
+    domain: 'pregnancy_screening',
+    question: 'Could you currently be pregnant or have given birth within the past 6 weeks?',
+    helperText: 'Shown only for relevant age ranges and symptoms; certain symptoms warrant prompt obstetric review.',
+    options: [
+      { value: 'no', label: 'No / Not applicable' },
+      { value: 'yes-pregnant-postpartum', label: 'Yes, pregnant or recently postpartum', elevatesCareLevel: 'prompt_medical_evaluation' },
+      { value: 'unknown', label: 'Not sure' },
+    ],
+  },
+
+  // Global follow-up questions
+  {
     id: 'daily-functioning',
     symptomIds: ['all'],
+    domain: 'progression',
     question: 'How much are these symptoms affecting your normal daily activities?',
     helperText: 'Helps organize your consultation summary for a clinician.',
     options: [
       { value: 'minimal', label: 'Minimal impact — able to carry out normal routine' },
       { value: 'moderate', label: 'Moderate impact — slowing down work or rest', elevatesCareLevel: 'routine_primary_care' },
       { value: 'significant', label: 'Significant impact — unable to perform usual activities', elevatesCareLevel: 'prompt_medical_evaluation' },
+      { value: 'unknown', label: 'Not sure' },
     ],
   },
   {
     id: 'symptom-progression',
     symptomIds: ['all'],
+    domain: 'progression',
     question: 'Over the past 24 hours, how have your symptoms changed?',
     helperText: 'Clinicians commonly ask about symptom trajectory.',
     options: [
       { value: 'improving', label: 'Gradually improving' },
       { value: 'stable', label: 'Staying about the same' },
       { value: 'worsening', label: 'Noticeably getting worse', elevatesCareLevel: 'prompt_medical_evaluation' },
+      { value: 'unknown', label: 'Not sure' },
     ],
   },
 ];
 
-export function getRelevantFollowUpQuestions(selectedSymptomIds: string[]): FollowUpQuestion[] {
-  const idSet = new Set(selectedSymptomIds);
-  return FOLLOW_UP_QUESTIONS.filter(
-    (q) => q.symptomIds.includes('all') || q.symptomIds.some((id) => idSet.has(id))
+export function isSafetyScreeningQuestion(question: FollowUpQuestion): boolean {
+  return (
+    question.domain === 'safety_screening' ||
+    question.options.some((opt) => Boolean(opt.triggersEmergencyRuleId))
   );
+}
+
+export function getRelevantFollowUpQuestions(
+  selectedSymptomIds: string[],
+  ageRange?: AgeRange | ''
+): FollowUpQuestion[] {
+  const idSet = new Set(selectedSymptomIds);
+  return FOLLOW_UP_QUESTIONS.filter((q) => {
+    const symptomMatches =
+      q.symptomIds.includes('all') || q.symptomIds.some((id) => idSet.has(id));
+    if (!symptomMatches) return false;
+    if (q.ageRanges && q.ageRanges.length > 0) {
+      if (!ageRange) return false;
+      return q.ageRanges.includes(ageRange);
+    }
+    return true;
+  });
 }

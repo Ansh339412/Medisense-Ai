@@ -5,14 +5,29 @@ import helmet from 'helmet';
 import { z } from 'zod';
 import { detectEmergencyKeywords } from '../src/engine/safetyEngine.js';
 import { checkPrivacyAndPersonalData, explainHealthConcept } from './services/aiExplainer.js';
+import { searchNearbyHospitals } from './services/hospitals.js';
 import { searchMedlinePlus } from './services/medlineplus.js';
 
 export interface AppOptions {
   allowedOrigins?: string[];
   medlineRateLimitMax?: number;
   aiRateLimitMax?: number;
+  hospitalsRateLimitMax?: number;
   fetchImpl?: typeof fetch;
 }
+
+const hospitalsQuerySchema = z.object({
+  location: z
+    .string()
+    .trim()
+    .min(2, 'Location must be at least 2 characters.')
+    .max(100, 'Location must be 100 characters or fewer.')
+    .regex(/^[a-zA-Z0-9\s,.\-()]+$/, 'Location contains unsupported characters.')
+    .optional(),
+  lat: z.coerce.number().min(-90).max(90).optional(),
+  lng: z.coerce.number().min(-180).max(180).optional(),
+  radiusKm: z.coerce.number().min(1).max(50).default(25),
+});
 
 const medlineQuerySchema = z.object({
   term: z
@@ -40,7 +55,10 @@ export function createApp(options: AppOptions = {}) {
   const app = express();
   app.disable('x-powered-by');
 
-  const envOrigins = (process.env.ALLOWED_ORIGINS ?? 'http://localhost:5173,http://127.0.0.1:5173')
+  const envOrigins = (
+    process.env.ALLOWED_ORIGINS ??
+    'http://localhost:5173,http://127.0.0.1:5173,https://ansh339412.github.io'
+  )
     .split(',')
     .map((o) => o.trim())
     .filter(Boolean);
@@ -122,14 +140,46 @@ export function createApp(options: AppOptions = {}) {
     },
   });
 
+  const hospitalsLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    max: options.hospitalsRateLimitMax ?? 20,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: {
+      error: 'Too many hospital directory requests. Please wait a minute and try again.',
+    },
+  });
+
   // Health endpoint
   app.get('/api/health', (_req: Request, res: Response) => {
     res.json({
       status: 'ok',
       service: 'MediSense AI API',
       aiConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
+      hospitalProvider: process.env.GOOGLE_MAPS_API_KEY?.trim()
+        ? 'google_places'
+        : 'openstreetmap_overpass',
       timestamp: new Date().toISOString(),
     });
+  });
+
+  // Real Hospital Discovery endpoint (OpenStreetMap Overpass / optional Google Places)
+  app.get('/api/hospitals', hospitalsLimiter, async (req: Request, res: Response) => {
+    const parsed = hospitalsQuerySchema.safeParse({
+      location: req.query.location,
+      lat: req.query.lat,
+      lng: req.query.lng,
+      radiusKm: req.query.radiusKm,
+    });
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message ?? 'Invalid hospital search parameters.',
+      });
+      return;
+    }
+
+    const result = await searchNearbyHospitals(parsed.data, fetchImpl);
+    res.json(result);
   });
 
   // MedlinePlus Knowledge Engine proxy

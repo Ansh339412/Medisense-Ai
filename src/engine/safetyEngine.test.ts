@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import { pruneIrrelevantFollowUpAnswers } from '../context/AssessmentContext';
 import { getCountryConfig } from '../data/countries';
 import {
+  analyzeEmergencyKeywords,
   detectEmergencyKeywords,
   EMERGENCY_RULE_REGISTRY,
   evaluateAssessment,
@@ -165,10 +167,89 @@ describe('Deterministic Emergency Safety Engine', () => {
     expect(res.careLevel).toBe('routine_primary_care');
   });
 
-  it('catches expanded acute cardiac, respiratory, and neurological red-flag phrasings', () => {
+  it('catches expanded acute cardiac, respiratory, infectious, seizure, and toxicological pathways', () => {
     expect(detectEmergencyKeywords('chest pain and sweating')[0]?.ruleId).toBe('emergency-chest-pain');
     expect(detectEmergencyKeywords("can't catch my breath")[0]?.ruleId).toBe('emergency-breathing');
-    expect(detectEmergencyKeywords('stiff neck and fever')[0]?.ruleId).toBe('emergency-stroke-neuro');
+    expect(detectEmergencyKeywords('stiff neck and fever')[0]?.ruleId).toBe(
+      'emergency-meningeal-infection'
+    );
+    expect(detectEmergencyKeywords('having a seizure right now')[0]?.ruleId).toBe(
+      'emergency-seizure'
+    );
+    expect(detectEmergencyKeywords('accidental overdose of pills')[0]?.ruleId).toBe(
+      'emergency-toxicology-overdose'
+    );
+    expect(
+      EMERGENCY_RULE_REGISTRY.every((r) => r.reviewerStatus === 'pending_clinical_approval')
+    ).toBe(true);
+  });
+
+  it('does NOT trigger emergency on negated, historical, hypothetical, or quoted keyword mentions', () => {
+    const negated = analyzeEmergencyKeywords('No severe chest pain and denies difficulty breathing');
+    expect(negated.matches).toHaveLength(0);
+    expect(negated.suppressedNotes.length).toBeGreaterThanOrEqual(2);
+
+    const historical = analyzeEmergencyKeywords('Had a seizure 5 years ago, history of heart attack');
+    expect(historical.matches).toHaveLength(0);
+
+    const hypothetical = analyzeEmergencyKeywords('What if someone has crushing chest pain?');
+    expect(hypothetical.matches).toHaveLength(0);
+
+    const quoted = analyzeEmergencyKeywords('My friend asked about "slurred speech" today');
+    expect(quoted.matches).toHaveLength(0);
+
+    // Clause-level safety: negation in first clause must NOT suppress active emergency in second clause
+    const mixed = analyzeEmergencyKeywords('No fever, but having crushing chest pain right now');
+    expect(mixed.matches).toHaveLength(1);
+    expect(mixed.matches[0]?.ruleId).toBe('emergency-chest-pain');
+  });
+
+  it('never classifies unanswered safety-critical questions as reassuring self-care', () => {
+    const res = evaluateAssessment(
+      baseInput({
+        mainSymptomId: 'headache',
+        selectedSymptomIds: ['headache'],
+        severity: 'mild',
+        followUpAnswers: {}, // neuro-red-flags and meningeal-red-flags left UNANSWERED
+      })
+    );
+    expect(res.isEmergency).toBe(false);
+    expect(res.careLevel).toBe('routine_primary_care');
+    expect(res.unansweredSafetyQuestions.length).toBeGreaterThanOrEqual(2);
+    expect(res.followUpAnswerStates['neuro-red-flags']).toBe('unanswered');
+    expect(res.triggeredRules.some((r) => r.ruleId === 'rule-unanswered-safety-screening')).toBe(
+      true
+    );
+  });
+
+  it('prunes stale conditional follow-up answers when symptoms are removed while preserving global answers', () => {
+    const pruned = pruneIrrelevantFollowUpAnswers(
+      {
+        'chest-pain-characteristics': 'yes-severe',
+        'allergy-swelling': 'yes-airway',
+        'daily-functioning': 'minimal',
+      },
+      ['nasal-congestion'],
+      '30-44'
+    );
+    expect(pruned['chest-pain-characteristics']).toBeUndefined();
+    expect(pruned['allergy-swelling']).toBeUndefined();
+    expect(pruned['daily-functioning']).toBe('minimal');
+
+    // Engine also excludes any stale answer even if passed directly
+    const evalRes = evaluateAssessment(
+      baseInput({
+        mainSymptomId: 'nasal-congestion',
+        selectedSymptomIds: ['nasal-congestion'],
+        severity: 'mild',
+        followUpAnswers: {
+          'chest-pain-characteristics': 'yes-severe',
+          'daily-functioning': 'minimal',
+        },
+      })
+    );
+    expect(evalRes.isEmergency).toBe(false);
+    expect(evalRes.inputWarnings.some((w) => w.includes('Stale answer'))).toBe(true);
   });
 
   it('preserves ALL simultaneous emergency triggers and resolves conflicting signals to the most urgent level', () => {

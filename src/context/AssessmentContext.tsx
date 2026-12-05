@@ -1,7 +1,9 @@
 import React, { createContext, useCallback, useContext, useMemo, useState } from 'react';
 import { DEFAULT_COUNTRY_CODE } from '../data/countries';
+import { getRelevantFollowUpQuestions } from '../data/symptoms';
 import { evaluateAssessment } from '../engine/safetyEngine';
 import type {
+  AgeRange,
   AssessmentInput,
   SafetyEvaluationResult,
 } from '../types/assessment';
@@ -17,6 +19,28 @@ const INITIAL_ASSESSMENT: AssessmentInput = {
   onset: '',
   followUpAnswers: {},
 };
+
+/**
+ * Prunes followUpAnswers so only answers for questions relevant to the current
+ * selectedSymptomIds and ageRange are retained. Preserves global answers where relevant.
+ */
+// eslint-disable-next-line react-refresh/only-export-components
+export function pruneIrrelevantFollowUpAnswers(
+  followUpAnswers: Record<string, string>,
+  selectedSymptomIds: string[],
+  ageRange: AgeRange | ''
+): Record<string, string> {
+  const relevantIds = new Set(
+    getRelevantFollowUpQuestions(selectedSymptomIds, ageRange).map((q) => q.id)
+  );
+  const pruned: Record<string, string> = {};
+  for (const [qId, val] of Object.entries(followUpAnswers)) {
+    if (relevantIds.has(qId)) {
+      pruned[qId] = val;
+    }
+  }
+  return pruned;
+}
 
 interface AssessmentContextValue {
   assessment: AssessmentInput;
@@ -40,7 +64,19 @@ export function AssessmentProvider({ children }: { children: React.ReactNode }) 
   const [isSyntheticDemoSession, setIsSyntheticDemoSession] = useState(false);
 
   const updateAssessment = useCallback((partial: Partial<AssessmentInput>) => {
-    setAssessment((prev) => ({ ...prev, ...partial }));
+    setAssessment((prev) => {
+      const next: AssessmentInput = { ...prev, ...partial };
+      // Prune conditional follow-up answers if symptoms or age range changed
+      if (partial.selectedSymptomIds !== undefined || partial.ageRange !== undefined) {
+        next.followUpAnswers = pruneIrrelevantFollowUpAnswers(
+          next.followUpAnswers,
+          next.selectedSymptomIds,
+          next.ageRange
+        );
+      }
+      setEvaluation((prevEval) => (prevEval ? evaluateAssessment(next) : null));
+      return next;
+    });
   }, []);
 
   const toggleSymptom = useCallback((symptomId: string) => {
@@ -57,22 +93,38 @@ export function AssessmentProvider({ children }: { children: React.ReactNode }) 
             ? (nextSelected[0] ?? '')
             : prev.mainSymptomId;
 
-      return {
+      const nextFollowUpAnswers = pruneIrrelevantFollowUpAnswers(
+        prev.followUpAnswers,
+        nextSelected,
+        prev.ageRange
+      );
+
+      const nextAssessment: AssessmentInput = {
         ...prev,
         selectedSymptomIds: nextSelected,
         mainSymptomId: nextMain,
+        followUpAnswers: nextFollowUpAnswers,
       };
+
+      // Recalculate existing evaluation immediately so stale results never linger
+      setEvaluation((prevEval) => (prevEval ? evaluateAssessment(nextAssessment) : null));
+
+      return nextAssessment;
     });
   }, []);
 
   const setFollowUpAnswer = useCallback((questionId: string, value: string) => {
-    setAssessment((prev) => ({
-      ...prev,
-      followUpAnswers: {
-        ...prev.followUpAnswers,
-        [questionId]: value,
-      },
-    }));
+    setAssessment((prev) => {
+      const next: AssessmentInput = {
+        ...prev,
+        followUpAnswers: {
+          ...prev.followUpAnswers,
+          [questionId]: value,
+        },
+      };
+      setEvaluation((prevEval) => (prevEval ? evaluateAssessment(next) : null));
+      return next;
+    });
   }, []);
 
   const runEvaluation = useCallback(
@@ -87,10 +139,18 @@ export function AssessmentProvider({ children }: { children: React.ReactNode }) 
 
   const loadSyntheticScenario = useCallback(
     (input: AssessmentInput, evaluateImmediately = false) => {
-      setAssessment({ ...input });
+      const cleanedInput: AssessmentInput = {
+        ...input,
+        followUpAnswers: pruneIrrelevantFollowUpAnswers(
+          input.followUpAnswers,
+          input.selectedSymptomIds,
+          input.ageRange
+        ),
+      };
+      setAssessment(cleanedInput);
       setIsSyntheticDemoSession(true);
       if (evaluateImmediately) {
-        const result = evaluateAssessment(input);
+        const result = evaluateAssessment(cleanedInput);
         setEvaluation(result);
         return result;
       }
