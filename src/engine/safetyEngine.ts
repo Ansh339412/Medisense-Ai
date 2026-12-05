@@ -3,7 +3,7 @@ import {
   getRelevantFollowUpQuestions,
   isSafetyScreeningQuestion,
   SYMPTOM_CATALOG,
-} from '../data/symptoms';
+} from '../data/symptoms.js';
 import type {
   AssessmentInput,
   CareLevel,
