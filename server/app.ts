@@ -55,6 +55,13 @@ export function createApp(options: AppOptions = {}) {
   const app = express();
   app.disable('x-powered-by');
 
+  const vercelOrigins = [
+    process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : '',
+    process.env.VERCEL_PROJECT_PRODUCTION_URL
+      ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
+      : '',
+  ].filter(Boolean);
+
   const envOrigins = (
     process.env.ALLOWED_ORIGINS ??
     'http://localhost:5173,http://127.0.0.1:5173,https://ansh339412.github.io'
@@ -62,7 +69,7 @@ export function createApp(options: AppOptions = {}) {
     .split(',')
     .map((o) => o.trim())
     .filter(Boolean);
-  const allowedOrigins = options.allowedOrigins ?? envOrigins;
+  const allowedOrigins = options.allowedOrigins ?? Array.from(new Set([...envOrigins, ...vercelOrigins]));
   const fetchImpl = options.fetchImpl ?? fetch;
 
   // Security Headers & Content Security Policy
