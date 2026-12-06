@@ -186,9 +186,33 @@ export interface AiExplainerResponse {
   emergencyDetected?: boolean;
 }
 
+export type FacilityCategory =
+  | 'emergency_department'
+  | 'government_hospital'
+  | 'multispeciality_hospital'
+  | 'general_hospital'
+  | 'hospital'
+  | 'community_health_centre'
+  | 'primary_health_centre'
+  | 'clinic'
+  | 'other_healthcare';
+
+export interface ResolvedLocationInfo {
+  displayLabel: string;
+  locality?: string;
+  city?: string;
+  district?: string;
+  state?: string;
+  country?: string;
+  approximate?: boolean;
+}
+
 export interface HospitalRecord {
   id: string;
   name: string;
+  facilityCategory: FacilityCategory;
+  facilityGroup: 'hospital' | 'clinic_or_other';
+  categoryLabel: string;
   address: string;
   coordinates: {
     lat: number;
@@ -200,22 +224,24 @@ export interface HospitalRecord {
   website: string | null;
   specialties: string[];
   emergencyServiceStatus: 'reported_yes' | 'reported_no' | 'unverified';
-  verificationStatus: 'openstreetmap_verified' | 'google_places_verified';
+  listingSource: 'openstreetmap' | 'google_places';
   sourceAttribution: string;
-  lastUpdated: string;
+  lastUpdated: string | null;
 }
 
 export interface HospitalSearchResponse {
   locationLabel: string;
+  resolvedLocation: ResolvedLocationInfo;
   center: {
     lat: number;
     lng: number;
-  };
+  } | null;
   radiusKm: number;
-  provider: 'openstreetmap_overpass' | 'google_places';
+  provider: 'openstreetmap' | 'google_places';
   sourceAttribution: string;
   retrievedAt: string;
   hospitals: HospitalRecord[];
   fallback?: boolean;
+  invalidLocation?: boolean;
   message?: string;
 }

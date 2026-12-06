@@ -216,24 +216,39 @@ export async function requestAiExplanation(question: string): Promise<AiExplaine
   }
 }
 
-export async function fetchNearbyHospitals(params: {
-  location?: string;
-  lat?: number;
-  lng?: number;
-  radiusKm: number;
-}): Promise<HospitalSearchResponse> {
+export async function fetchNearbyHospitals(
+  params: {
+    location?: string;
+    lat?: number;
+    lng?: number;
+    radiusKm: number;
+  },
+  externalSignal?: AbortSignal
+): Promise<HospitalSearchResponse> {
   const qs = new URLSearchParams();
   if (params.location) qs.set('location', params.location.trim());
-  if (typeof params.lat === 'number') qs.set('lat', String(params.lat));
-  if (typeof params.lng === 'number') qs.set('lng', String(params.lng));
+  if (typeof params.lat === 'number' && typeof params.lng === 'number') {
+    // Minimize precision sent to backend (~110m accuracy) for location privacy
+    qs.set('lat', String(Math.round(params.lat * 1000) / 1000));
+    qs.set('lng', String(Math.round(params.lng * 1000) / 1000));
+  }
   qs.set('radiusKm', String(params.radiusKm));
 
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 12_000);
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      clearTimeout(timeout);
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+
   try {
-    const response = await fetchWithTimeout(
-      buildApiUrl(`/api/hospitals?${qs.toString()}`),
-      {},
-      12_000
-    );
+    const response = await fetch(buildApiUrl(`/api/hospitals?${qs.toString()}`), {
+      signal: controller.signal,
+    });
     const contentType = response.headers.get('content-type') ?? '';
     if (!contentType.includes('application/json')) {
       throw new Error('STATIC_HOST_FALLBACK');
@@ -243,7 +258,7 @@ export async function fetchNearbyHospitals(params: {
       const errMsg =
         data && typeof data === 'object' && 'error' in data && typeof data.error === 'string'
           ? data.error
-          : 'Unable to search nearby hospitals right now.';
+          : 'Unable to search nearby healthcare facilities right now.';
       throw new Error(errMsg);
     }
     if (!isValidHospitalResponse(data)) {
@@ -251,6 +266,9 @@ export async function fetchNearbyHospitals(params: {
     }
     return data;
   } catch (err) {
+    if (externalSignal?.aborted) {
+      throw err;
+    }
     if (
       err instanceof Error &&
       err.name !== 'AbortError' &&
@@ -260,17 +278,25 @@ export async function fetchNearbyHospitals(params: {
     ) {
       throw err;
     }
+    const fallbackLabel = params.location?.trim() || 'Approximate detected location';
     return {
-      locationLabel: params.location ?? 'Selected location',
-      center: { lat: params.lat ?? 31.95, lng: params.lng ?? 75.8667 },
+      locationLabel: fallbackLabel,
+      resolvedLocation: { displayLabel: fallbackLabel, approximate: true },
+      center:
+        typeof params.lat === 'number' && typeof params.lng === 'number'
+          ? { lat: params.lat, lng: params.lng }
+          : null,
       radiusKm: params.radiusKm,
-      provider: 'openstreetmap_overpass',
+      provider: 'openstreetmap',
       sourceAttribution: 'Offline mode — hospital discovery API unreachable',
       retrievedAt: new Date().toISOString(),
       hospitals: [],
       fallback: true,
       message:
-        'Live hospital discovery requires the MediSense AI API backend (configure VITE_API_BASE_URL when hosted on GitHub Pages). MediSense AI never fabricates hospital listings. In an emergency in India, call 112 (ERSS) or 102 (National Ambulance Service).',
+        'Nearby healthcare discovery is currently unavailable (backend unreachable or offline). MediSense AI never fabricates facility listings. In an emergency, call your local emergency number directly.',
     };
+  } finally {
+    clearTimeout(timeout);
+    externalSignal?.removeEventListener('abort', onExternalAbort);
   }
 }

@@ -1,17 +1,21 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertOctagon,
   Building2,
   Clock,
   ExternalLink,
   FileText,
+  Globe,
   Loader2,
+  Lock,
   MapPin,
   Navigation,
   PhoneCall,
+  RefreshCw,
   Search,
   Stethoscope,
   Video,
+  X,
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { Alert } from '../components/ui/Alert';
@@ -20,10 +24,22 @@ import { Button } from '../components/ui/Button';
 import { useAssessment } from '../context/AssessmentContext';
 import { getCountryConfig } from '../data/countries';
 import { fetchNearbyHospitals } from '../services/api';
-import type { HospitalSearchResponse } from '../types/assessment';
+import type { HospitalRecord, HospitalSearchResponse } from '../types/assessment';
 
-const PRESET_AREAS = ['Talwara', 'Mukerian', 'Hoshiarpur'];
+const HospitalMap = lazy(() =>
+  import('../components/HospitalMap').then((m) => ({ default: m.HospitalMap }))
+);
+
 const RADIUS_OPTIONS = [5, 10, 25, 50];
+
+type GeolocationStatus =
+  | 'detecting'
+  | 'granted'
+  | 'denied'
+  | 'unavailable'
+  | 'timeout'
+  | 'unsupported'
+  | 'manual';
 
 const CARE_CATEGORIES = [
   {
@@ -32,10 +48,10 @@ const CARE_CATEGORIES = [
     icon: AlertOctagon,
     whenToUse:
       'Life-threatening or sudden severe symptoms: severe breathing trouble, crushing chest pain, stroke signs, seizure, stiff neck with fever, unconsciousness, heavy bleeding, suspected overdose, or severe allergic reaction.',
-    action: 'Call your local emergency number immediately rather than driving yourself.',
+    action: 'Call your local emergency number directly rather than relying on hospital search.',
   },
   {
-    title: 'Urgent Care Clinic / Same-Day Acute Care',
+    title: 'Urgent Care / Same-Day Acute Care',
     urgency: 'Same Day',
     icon: Clock,
     whenToUse:
@@ -56,92 +72,289 @@ const CARE_CATEGORIES = [
     icon: Video,
     whenToUse:
       'Initial review of mild symptoms or determining whether an in-person examination is necessary.',
-    action: 'Use verified national or accredited telehealth services (e.g., eSanjeevani in India).',
+    action: 'Use verified national or accredited telehealth services.',
   },
 ];
+
+function FacilityCard({
+  facility,
+  isSelected,
+  onSelect,
+}: {
+  facility: HospitalRecord;
+  isSelected: boolean;
+  onSelect: () => void;
+}) {
+  return (
+    <article
+      className={`p-4 transition-colors ${
+        isSelected ? 'bg-teal-50/50 ring-1 ring-inset ring-teal-600' : 'bg-white'
+      }`}
+    >
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="space-y-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <h4 className="font-semibold text-slate-900 text-sm sm:text-base">{facility.name}</h4>
+            <Badge variant={facility.facilityGroup === 'hospital' ? 'routine' : 'neutral'}>
+              {facility.categoryLabel}
+            </Badge>
+          </div>
+          <p className="text-xs text-slate-600 flex items-start gap-1">
+            <MapPin className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" aria-hidden="true" />
+            <span>{facility.address}</span>
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <Badge variant="neutral" className="tabular-nums">
+            ~{facility.distanceKm} km
+          </Badge>
+          <button
+            type="button"
+            onClick={onSelect}
+            className="text-xs font-semibold text-slate-700 hover:text-teal-800 cursor-pointer"
+          >
+            Focus on map
+          </button>
+          <a
+            href={facility.directionsUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1 text-xs font-semibold text-teal-800 hover:underline"
+          >
+            Directions
+            <ExternalLink className="w-3 h-3" aria-hidden="true" />
+          </a>
+        </div>
+      </div>
+
+      <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600">
+        <span>
+          Phone:{' '}
+          {facility.contactPhone ? (
+            <a
+              href={`tel:${facility.contactPhone}`}
+              className="font-medium text-teal-800 hover:underline tabular-nums"
+            >
+              {facility.contactPhone}
+            </a>
+          ) : (
+            <span className="text-slate-500">Contact information not listed</span>
+          )}
+        </span>
+
+        {facility.website && (
+          <a
+            href={facility.website}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1 font-medium text-teal-800 hover:underline"
+          >
+            <Globe className="w-3 h-3" aria-hidden="true" />
+            Website
+          </a>
+        )}
+
+        <span>
+          Emergency:{' '}
+          <strong>
+            {facility.emergencyServiceStatus === 'reported_yes'
+              ? 'Emergency availability reported (confirm by phone)'
+              : facility.emergencyServiceStatus === 'reported_no'
+                ? 'Not reported as an emergency facility'
+                : 'Emergency availability unverified'}
+          </strong>
+        </span>
+      </div>
+
+      <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span>
+            {facility.listingSource === 'google_places'
+              ? 'Google Places listing'
+              : 'OpenStreetMap listing'}
+          </span>
+          {facility.specialties.length > 0 && (
+            <span>• Specialties: {facility.specialties.join(', ')}</span>
+          )}
+        </div>
+        {facility.lastUpdated && (
+          <span className="tabular-nums">
+            Source record updated: {new Date(facility.lastUpdated).toLocaleDateString()}
+          </span>
+        )}
+      </div>
+    </article>
+  );
+}
 
 export function HealthcareNavigationPage() {
   const { assessment } = useAssessment();
   const country = getCountryConfig(assessment.countryCode);
 
-  const [locationQuery, setLocationQuery] = useState('Talwara');
-  const [radiusKm, setRadiusKm] = useState<number>(25);
+  const [geoStatus, setGeoStatus] = useState<GeolocationStatus>('detecting');
+  const [activeCoords, setActiveCoords] = useState<{ lat: number; lng: number } | null>(null);
+  const [manualInput, setManualInput] = useState('');
+  const [activeManualQuery, setActiveManualQuery] = useState('');
+  const [radiusKm, setRadiusKm] = useState<number>(10);
+
   const [loading, setLoading] = useState(false);
-  const [geoError, setGeoError] = useState('');
   const [searchError, setSearchError] = useState('');
   const [directoryData, setDirectoryData] = useState<HospitalSearchResponse | null>(null);
-  const [focusedCoords, setFocusedCoords] = useState<{ lat: number; lng: number; label: string }>({
-    lat: 31.95,
-    lng: 75.8667,
-    label: 'Talwara, Punjab, India',
-  });
+  const [selectedFacilityId, setSelectedFacilityId] = useState<string | null>(null);
 
-  const runHospitalSearch = async (params: {
-    location?: string;
-    lat?: number;
-    lng?: number;
-    radius: number;
-  }) => {
-    setLoading(true);
-    setSearchError('');
-    try {
-      const result = await fetchNearbyHospitals({
-        location: params.location,
-        lat: params.lat,
-        lng: params.lng,
-        radiusKm: params.radius,
-      });
-      setDirectoryData(result);
-      setFocusedCoords({
-        lat: result.center.lat,
-        lng: result.center.lng,
-        label: result.locationLabel,
-      });
-    } catch (err) {
-      setSearchError(
-        err instanceof Error ? err.message : 'Unable to query hospital directory right now.'
+  const didAutoDetectRef = useRef(false);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const manualInputRef = useRef<HTMLInputElement | null>(null);
+
+  const executeSearch = useCallback(
+    async (params: { lat?: number; lng?: number; location?: string; radius: number }) => {
+      // Cancel any in-flight request so stale responses never overwrite newer results
+      abortControllerRef.current?.abort();
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+
+      setLoading(true);
+      setSearchError('');
+      setSelectedFacilityId(null);
+
+      try {
+        const result = await fetchNearbyHospitals(
+          {
+            lat: params.lat,
+            lng: params.lng,
+            location: params.location,
+            radiusKm: params.radius,
+          },
+          controller.signal
+        );
+        if (controller.signal.aborted) return;
+        setDirectoryData(result);
+      } catch (err) {
+        if (controller.signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
+          return;
+        }
+        setSearchError(
+          err instanceof Error
+            ? err.message
+            : 'Unable to retrieve nearby healthcare facilities right now.'
+        );
+      } finally {
+        if (!controller.signal.aborted) {
+          setLoading(false);
+        }
+      }
+    },
+    []
+  );
+
+  const requestBrowserLocation = useCallback(
+    (targetRadius: number) => {
+      if (typeof navigator === 'undefined' || !navigator.geolocation) {
+        setGeoStatus('unsupported');
+        return;
+      }
+
+      setGeoStatus('detecting');
+      setSearchError('');
+
+      navigator.geolocation.getCurrentPosition(
+        (position) => {
+          const coords = {
+            lat: position.coords.latitude,
+            lng: position.coords.longitude,
+          };
+          setGeoStatus('granted');
+          setActiveCoords(coords);
+          setActiveManualQuery('');
+          void executeSearch({ lat: coords.lat, lng: coords.lng, radius: targetRadius });
+        },
+        (error) => {
+          setActiveCoords(null);
+          if (error.code === error.PERMISSION_DENIED) {
+            setGeoStatus('denied');
+          } else if (error.code === error.TIMEOUT) {
+            setGeoStatus('timeout');
+          } else {
+            setGeoStatus('unavailable');
+          }
+        },
+        {
+          enableHighAccuracy: false,
+          timeout: 10_000,
+          maximumAge: 120_000,
+        }
       );
-    } finally {
-      setLoading(false);
+    },
+    [executeSearch]
+  );
+
+  // Automatic location detection ONCE when entering Healthcare Navigation
+  useEffect(() => {
+    if (didAutoDetectRef.current) return;
+    didAutoDetectRef.current = true;
+    requestBrowserLocation(10);
+
+    return () => {
+      abortControllerRef.current?.abort();
+    };
+  }, [requestBrowserLocation]);
+
+  const handleRadiusChange = (nextRadius: number) => {
+    setRadiusKm(nextRadius);
+    if (activeCoords) {
+      void executeSearch({ lat: activeCoords.lat, lng: activeCoords.lng, radius: nextRadius });
+    } else if (activeManualQuery) {
+      void executeSearch({ location: activeManualQuery, radius: nextRadius });
     }
   };
 
-  useEffect(() => {
-    void runHospitalSearch({ location: 'Talwara', radius: 25 });
-  }, []);
-
-  const handleUseBrowserLocation = () => {
-    setGeoError('');
-    if (!navigator.geolocation) {
-      setGeoError('Browser geolocation is unavailable. Please select or type a town/city manually.');
+  const handleManualSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = manualInput.trim();
+    if (trimmed.length < 2) {
+      setSearchError('Enter a locality, town, city, or postal code (at least 2 characters).');
       return;
     }
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        void runHospitalSearch({
-          lat: pos.coords.latitude,
-          lng: pos.coords.longitude,
-          radius: radiusKm,
-        });
-      },
-      () => {
-        setGeoError('Location permission denied or unavailable. Use manual location search below.');
-      },
-      { timeout: 8000 }
-    );
+    setActiveCoords(null);
+    setActiveManualQuery(trimmed);
+    setGeoStatus('manual');
+    void executeSearch({ location: trimmed, radius: radiusKm });
   };
+
+  const handleClearLocationAndSearch = () => {
+    abortControllerRef.current?.abort();
+    setActiveCoords(null);
+    setActiveManualQuery('');
+    setManualInput('');
+    setDirectoryData(null);
+    setSelectedFacilityId(null);
+    setSearchError('');
+    setGeoStatus('manual');
+    manualInputRef.current?.focus();
+  };
+
+  const hospitalsOnly = (directoryData?.hospitals ?? []).filter(
+    (f) => f.facilityGroup === 'hospital'
+  );
+  const clinicsAndOther = (directoryData?.hospitals ?? []).filter(
+    (f) => f.facilityGroup === 'clinic_or_other'
+  );
+
+  const detectedLabel = directoryData?.resolvedLocation?.displayLabel ?? directoryData?.locationLabel;
 
   return (
     <div className="max-w-5xl mx-auto px-4 sm:px-6 py-10 space-y-8">
+      {/* Page Header */}
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <p className="text-xs font-semibold uppercase tracking-wider text-teal-800">
-            Care Pathways & Verified Hospital Discovery
+            Location-Aware Care Pathways
           </p>
           <h1 className="text-3xl font-bold text-slate-900 mt-1">Healthcare Navigation</h1>
           <p className="text-slate-600 mt-2 text-sm sm:text-base max-w-2xl">
-            Understand appropriate care levels and search real, map-sourced hospitals around
-            Talwara, Mukerian, Hoshiarpur, or any location.
+            Find nearby hospitals and clinics using your current location or any manual address,
+            and review which level of medical care fits your situation.
           </p>
         </div>
         <Link
@@ -149,80 +362,183 @@ export function HealthcareNavigationPage() {
           className="inline-flex items-center gap-2 px-4 py-2.5 rounded-md bg-teal-700 hover:bg-teal-800 text-white text-sm font-semibold"
         >
           <FileText className="w-4 h-4" aria-hidden="true" />
-          Prepare Consultation Summary
+          Consultation Summary
         </Link>
       </div>
 
-      {/* Emergency Contact Strip */}
-      <div className="bg-slate-900 text-white rounded-lg p-5 flex flex-wrap items-center justify-between gap-4">
+      {/* Nearby Emergency Access — Always Prominent */}
+      <div
+        role="region"
+        aria-label="Emergency medical contacts"
+        className="bg-red-50 border border-red-200 rounded-lg p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+      >
         <div className="flex items-start gap-3">
-          <PhoneCall className="w-5 h-5 text-teal-400 shrink-0 mt-0.5" aria-hidden="true" />
-          <div>
-            <h2 className="font-semibold text-base text-white">
-              Emergency Contacts — {country.name}
+          <PhoneCall className="w-5 h-5 text-red-700 shrink-0 mt-0.5" aria-hidden="true" />
+          <div className="space-y-1 text-sm">
+            <h2 className="font-bold text-red-950">
+              Life-Threatening Emergency? Call Emergency Services Directly
             </h2>
-            <p className="text-xs text-slate-300 mt-0.5">
-              Primary: <strong className="text-teal-300 tabular-nums">{country.primaryEmergency.number}</strong>{' '}
+            <p className="text-xs sm:text-sm text-red-900 leading-relaxed">
+              Do not rely on hospital search during an emergency. A map listing does not confirm
+              an open emergency department. In <strong>{country.name}</strong>, dial{' '}
+              <a
+                href={`tel:${country.primaryEmergency.number.replace(/\s+/g, '')}`}
+                className="font-bold underline tabular-nums"
+              >
+                {country.primaryEmergency.number}
+              </a>{' '}
               ({country.primaryEmergency.label})
               {country.secondaryContacts.map((c) => (
                 <span key={c.number}>
                   {' '}
-                  • <strong className="text-teal-300 tabular-nums">{c.number}</strong> ({c.label})
+                  or{' '}
+                  <a
+                    href={`tel:${c.number.replace(/\s+/g, '')}`}
+                    className="font-bold underline tabular-nums"
+                  >
+                    {c.number}
+                  </a>{' '}
+                  ({c.label})
                 </span>
               ))}
+              .
             </p>
           </div>
         </div>
       </div>
 
-      {/* Real Hospital Discovery Section */}
-      <section className="clinical-card p-6 space-y-5" aria-labelledby="hospital-directory-heading">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <Building2 className="w-5 h-5 text-teal-700" aria-hidden="true" />
-            <h2 id="hospital-directory-heading" className="text-lg font-bold text-slate-900">
-              Nearby Hospital Discovery (Live Map Data)
-            </h2>
+      {/* SECTION 1: Location Header & Privacy Notice */}
+      <section className="clinical-card p-5 sm:p-6 space-y-4" aria-labelledby="location-header-title">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 id="location-header-title" className="text-base font-bold text-slate-900">
+                {geoStatus === 'detecting' && 'Detecting your approximate location...'}
+                {geoStatus === 'granted' &&
+                  (detectedLabel
+                    ? `Searching around ${detectedLabel}`
+                    : 'Searching around your approximate location')}
+                {geoStatus === 'manual' &&
+                  (detectedLabel
+                    ? `Searching around ${detectedLabel}`
+                    : 'Enter a location to find nearby healthcare facilities')}
+                {geoStatus === 'denied' && 'Location permission denied'}
+                {geoStatus === 'unavailable' && 'Unable to determine device location'}
+                {geoStatus === 'timeout' && 'Location detection timed out'}
+                {geoStatus === 'unsupported' && 'Browser geolocation unavailable'}
+              </h2>
+              <Badge
+                variant={
+                  geoStatus === 'granted'
+                    ? 'routine'
+                    : geoStatus === 'detecting'
+                      ? 'neutral'
+                      : geoStatus === 'manual'
+                        ? 'neutral'
+                        : 'urgent'
+                }
+              >
+                {geoStatus === 'detecting'
+                  ? 'Detecting'
+                  : geoStatus === 'granted'
+                    ? 'Current Location'
+                    : geoStatus === 'manual'
+                      ? 'Manual Location'
+                      : 'Action Needed'}
+              </Badge>
+            </div>
+            <p className="text-xs text-slate-600 flex items-center gap-1.5">
+              <Lock className="w-3.5 h-3.5 text-teal-700 shrink-0" aria-hidden="true" />
+              Location is used only to search nearby facilities, rounded to ~110 m before querying,
+              and never stored in browser storage, cookies, or profiles.
+            </p>
           </div>
-          <Badge variant="routine">OpenStreetMap / Google Maps Verified</Badge>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => requestBrowserLocation(radiusKm)}
+              disabled={geoStatus === 'detecting'}
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${geoStatus === 'detecting' ? 'animate-spin' : ''}`}
+                aria-hidden="true"
+              />
+              {geoStatus === 'granted' ? 'Refresh Location' : 'Retry Location'}
+            </Button>
+            {(activeCoords || activeManualQuery || directoryData) && (
+              <Button variant="subtle" size="sm" onClick={handleClearLocationAndSearch}>
+                <X className="w-3.5 h-3.5" aria-hidden="true" />
+                Change / Clear Location
+              </Button>
+            )}
+          </div>
         </div>
 
-        <p className="text-xs text-slate-600 leading-relaxed">
-          Facilities are retrieved directly from verified mapping data (OpenStreetMap Overpass API
-          or server-configured Google Places). MediSense AI never invents hospital names, phone
-          numbers, or 24-hour emergency availability—always confirm emergency hours by phone.
-        </p>
+        {/* Geolocation Permission / Error States */}
+        {geoStatus === 'denied' && (
+          <Alert tone="caution" role="status" title="Location Access Was Denied">
+            <p className="text-xs leading-relaxed">
+              MediSense AI will not prompt you again automatically. You can search manually by
+              locality, city, or postal code below. To re-enable automatic detection later, click
+              the lock/site-settings icon in your browser address bar, set{' '}
+              <strong>Location</strong> to <strong>Allow</strong>, and click{' '}
+              <strong>Retry Location</strong>.
+            </p>
+          </Alert>
+        )}
 
-        {/* Search Controls */}
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (locationQuery.trim().length >= 2) {
-              void runHospitalSearch({ location: locationQuery, radius: radiusKm });
-            }
-          }}
-          className="grid grid-cols-1 md:grid-cols-12 gap-3"
-        >
+        {geoStatus === 'unavailable' && (
+          <Alert tone="neutral" role="status" title="Device Location Unavailable">
+            <p className="text-xs">
+              Your device could not determine its position. Enter your locality, town, city, or
+              postal code below to search manually.
+            </p>
+          </Alert>
+        )}
+
+        {geoStatus === 'timeout' && (
+          <Alert tone="caution" role="status" title="Location Request Timed Out">
+            <p className="text-xs">
+              Obtaining your location took longer than expected. Click{' '}
+              <strong>Retry Location</strong> or search manually below.
+            </p>
+          </Alert>
+        )}
+
+        {geoStatus === 'unsupported' && (
+          <Alert tone="neutral" role="status" title="Geolocation Not Supported">
+            <p className="text-xs">
+              This browser does not support automatic location detection. Use manual location
+              search below.
+            </p>
+          </Alert>
+        )}
+
+        {/* SECTION 2: Search Controls */}
+        <form onSubmit={handleManualSubmit} className="grid grid-cols-1 md:grid-cols-12 gap-3 pt-1">
           <div className="md:col-span-6 relative">
             <Search
               className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2"
               aria-hidden="true"
             />
             <input
+              ref={manualInputRef}
               type="text"
-              aria-label="Search town or city for nearby hospitals"
-              value={locationQuery}
-              onChange={(e) => setLocationQuery(e.target.value)}
-              placeholder="Enter town or city (e.g. Talwara, Mukerian, Hoshiarpur)..."
-              className="w-full pl-9 pr-3 py-2 rounded-md border border-slate-300 text-sm"
+              aria-label="Search by locality, neighbourhood, town, city or postcode"
+              value={manualInput}
+              onChange={(e) => setManualInput(e.target.value)}
+              placeholder="Search locality, town, city, or postal code..."
+              className="w-full pl-9 pr-3 py-2 rounded-md border border-slate-300 text-sm bg-white"
             />
           </div>
 
           <div className="md:col-span-2">
             <select
-              aria-label="Search radius in kilometers"
+              aria-label="Search radius"
               value={radiusKm}
-              onChange={(e) => setRadiusKm(Number(e.target.value))}
+              onChange={(e) => handleRadiusChange(Number(e.target.value))}
               className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm"
             >
               {RADIUS_OPTIONS.map((r) => (
@@ -233,7 +549,7 @@ export function HealthcareNavigationPage() {
             </select>
           </div>
 
-          <div className="md:col-span-4 flex items-center gap-2">
+          <div className="md:col-span-4 flex flex-wrap items-center gap-2">
             <Button type="submit" disabled={loading} className="flex-1">
               {loading ? (
                 <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
@@ -242,218 +558,184 @@ export function HealthcareNavigationPage() {
               )}
               Search
             </Button>
-            <Button variant="secondary" onClick={handleUseBrowserLocation} title="Use browser location">
+            <Button
+              variant="secondary"
+              onClick={() => requestBrowserLocation(radiusKm)}
+              disabled={geoStatus === 'detecting' || loading}
+              title="Use current device location"
+            >
               <Navigation className="w-4 h-4" aria-hidden="true" />
-              Locate
+              Use Current
             </Button>
           </div>
         </form>
-
-        {/* Initial Search Area Presets */}
-        <div className="flex flex-wrap items-center gap-2 text-xs">
-          <span className="text-slate-500 font-medium">Initial focus areas:</span>
-          {PRESET_AREAS.map((area) => (
-            <button
-              key={area}
-              type="button"
-              onClick={() => {
-                setLocationQuery(area);
-                void runHospitalSearch({ location: area, radius: radiusKm });
-              }}
-              className={`px-3 py-1 rounded-md border font-medium transition-colors cursor-pointer ${
-                locationQuery.toLowerCase() === area.toLowerCase()
-                  ? 'bg-teal-50 border-teal-600 text-teal-900'
-                  : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
-              }`}
-            >
-              {area}
-            </button>
-          ))}
-        </div>
-
-        {geoError && (
-          <Alert tone="neutral" role="status">
-            {geoError}
-          </Alert>
-        )}
-
-        {searchError && (
-          <Alert tone="caution" role="alert" title="Hospital Search Error">
-            {searchError}
-          </Alert>
-        )}
-
-        {/* Loading State */}
-        {loading && (
-          <div className="py-8 text-center text-sm text-slate-600 space-y-2" aria-live="polite">
-            <Loader2 className="w-6 h-6 text-teal-700 animate-spin mx-auto" aria-hidden="true" />
-            <p>Querying verified mapping provider for facilities near {locationQuery}...</p>
-          </div>
-        )}
-
-        {/* Fallback / Offline State */}
-        {!loading && directoryData?.fallback && (
-          <Alert tone="caution" role="status" title="Live Hospital Directory Unavailable">
-            <p>{directoryData.message}</p>
-            <a
-              href={`https://www.google.com/maps/search/hospitals+near+${encodeURIComponent(
-                locationQuery || 'Talwara Punjab'
-              )}`}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 mt-2 font-semibold text-teal-900 hover:underline"
-            >
-              Open Google Maps directly
-              <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
-            </a>
-          </Alert>
-        )}
-
-        {/* Empty Results */}
-        {!loading && directoryData && !directoryData.fallback && directoryData.hospitals.length === 0 && (
-          <div className="border border-slate-200 rounded-md p-6 text-center text-sm text-slate-600">
-            No hospitals or clinics found within {directoryData.radiusKm} km of{' '}
-            <strong>{directoryData.locationLabel}</strong> in OpenStreetMap. Try expanding the
-            radius to 25–50 km.
-          </div>
-        )}
-
-        {/* Embedded Interactive OpenStreetMap View */}
-        <div className="border border-slate-200 rounded-md overflow-hidden bg-slate-50">
-          <iframe
-            title={`Map centered on ${focusedCoords.label}`}
-            src={`https://www.openstreetmap.org/export/embed.html?bbox=${(
-              focusedCoords.lng - 0.12
-            ).toFixed(4)}%2C${(focusedCoords.lat - 0.08).toFixed(4)}%2C${(
-              focusedCoords.lng + 0.12
-            ).toFixed(4)}%2C${(focusedCoords.lat + 0.08).toFixed(4)}&layer=mapnik&marker=${focusedCoords.lat.toFixed(
-              5
-            )}%2C${focusedCoords.lng.toFixed(5)}`}
-            className="w-full h-64 sm:h-72 border-0"
-            loading="lazy"
-            referrerPolicy="no-referrer"
-          />
-          <div className="px-3 py-1.5 text-[11px] text-slate-600 flex items-center justify-between border-t border-slate-200 bg-white">
-            <span>Map pin: {focusedCoords.label}</span>
-            <a
-              href={`https://www.openstreetmap.org/?mlat=${focusedCoords.lat}&mlon=${focusedCoords.lng}#map=13/${focusedCoords.lat}/${focusedCoords.lng}`}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-teal-800 font-semibold hover:underline"
-            >
-              Open full map ↗
-            </a>
-          </div>
-        </div>
-
-        {/* Verified Hospital Results */}
-        {!loading && directoryData && directoryData.hospitals.length > 0 && (
-          <div className="space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
-              <span>
-                Showing <strong>{directoryData.hospitals.length}</strong> facilities near{' '}
-                <strong>{directoryData.locationLabel}</strong> (within {directoryData.radiusKm} km)
-              </span>
-              <span className="tabular-nums">
-                Source: {directoryData.sourceAttribution} • Updated{' '}
-                {new Date(directoryData.retrievedAt).toLocaleDateString()}
-              </span>
-            </div>
-
-            <div className="divide-y divide-slate-200 border border-slate-200 rounded-md overflow-hidden">
-              {directoryData.hospitals.map((h) => (
-                <article key={h.id} className="p-4 bg-white space-y-2">
-                  <div className="flex flex-wrap items-start justify-between gap-2">
-                    <div>
-                      <h3 className="font-semibold text-slate-900 text-sm sm:text-base">
-                        {h.name}
-                      </h3>
-                      <p className="text-xs text-slate-600 mt-0.5 flex items-start gap-1">
-                        <MapPin className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" aria-hidden="true" />
-                        <span>{h.address}</span>
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <Badge variant="neutral" className="tabular-nums">
-                        {h.distanceKm} km
-                      </Badge>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setFocusedCoords({
-                            lat: h.coordinates.lat,
-                            lng: h.coordinates.lng,
-                            label: h.name,
-                          })
-                        }
-                        className="text-xs font-semibold text-slate-700 hover:text-teal-800 cursor-pointer"
-                      >
-                        Show on map
-                      </button>
-                      <a
-                        href={h.directionsUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 text-xs font-semibold text-teal-800 hover:underline"
-                      >
-                        Directions
-                        <ExternalLink className="w-3 h-3" aria-hidden="true" />
-                      </a>
-                    </div>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600">
-                    <span className="tabular-nums">
-                      Coords: {h.coordinates.lat.toFixed(4)}, {h.coordinates.lng.toFixed(4)}
-                    </span>
-                    <span>
-                      Phone:{' '}
-                      {h.contactPhone ? (
-                        <a href={`tel:${h.contactPhone}`} className="font-medium text-teal-800 hover:underline">
-                          {h.contactPhone}
-                        </a>
-                      ) : (
-                        'Not listed in map record'
-                      )}
-                    </span>
-                    <span>
-                      Emergency service:{' '}
-                      <strong>
-                        {h.emergencyServiceStatus === 'reported_yes'
-                          ? 'Tagged emergency=yes (confirm hours by phone)'
-                          : h.emergencyServiceStatus === 'reported_no'
-                            ? 'Tagged emergency=no'
-                            : 'Unverified — confirm directly'}
-                      </strong>
-                    </span>
-                  </div>
-
-                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px] text-slate-500">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <Badge variant="routine">
-                        {h.verificationStatus === 'google_places_verified'
-                          ? 'Google Places'
-                          : 'OpenStreetMap Record'}
-                      </Badge>
-                      {h.specialties.map((spec) => (
-                        <Badge key={spec} variant="neutral">
-                          {spec}
-                        </Badge>
-                      ))}
-                    </div>
-                    <span className="tabular-nums">
-                      Record date: {new Date(h.lastUpdated).toLocaleDateString()}
-                    </span>
-                  </div>
-                </article>
-              ))}
-            </div>
-          </div>
-        )}
       </section>
 
-      {/* Care Level Guide */}
-      <section className="space-y-4">
+      {/* Error / Detecting / Searching / Result States */}
+      {searchError && (
+        <Alert tone="caution" role="alert" title="Search Notice">
+          {searchError}
+        </Alert>
+      )}
+
+      {(geoStatus === 'detecting' || loading) && (
+        <div
+          className="clinical-card p-8 text-center space-y-2 text-sm text-slate-600"
+          aria-live="polite"
+          data-testid="hospital-loading-state"
+        >
+          <Loader2 className="w-6 h-6 text-teal-700 animate-spin mx-auto" aria-hidden="true" />
+          <p>
+            {geoStatus === 'detecting'
+              ? 'Requesting browser location permission to find nearby healthcare facilities...'
+              : `Searching mapping records within ${radiusKm} km...`}
+          </p>
+        </div>
+      )}
+
+      {/* Invalid Location State */}
+      {!loading && directoryData?.invalidLocation && (
+        <Alert tone="caution" role="status" title="Location Not Found">
+          <p className="text-xs sm:text-sm">{directoryData.message}</p>
+        </Alert>
+      )}
+
+      {/* API Unavailable / Offline Fallback State */}
+      {!loading && directoryData?.fallback && (
+        <Alert tone="caution" role="status" title="Nearby Healthcare Directory Unavailable">
+          <p className="text-xs sm:text-sm">{directoryData.message}</p>
+          <a
+            href={`https://www.google.com/maps/search/hospitals+near+${encodeURIComponent(
+              activeManualQuery || detectedLabel || 'me'
+            )}`}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1 mt-2 text-xs font-semibold text-teal-900 hover:underline"
+          >
+            Open external map search
+            <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+          </a>
+        </Alert>
+      )}
+
+      {/* SECTION 3: Interactive Leaflet Map (shown whenever we have a resolved search center) */}
+      {!loading && directoryData?.center && (
+        <section className="space-y-2" aria-label="Interactive facility map">
+          <Suspense
+            fallback={
+              <div className="clinical-card h-72 flex items-center justify-center text-sm text-slate-500">
+                Loading interactive map...
+              </div>
+            }
+          >
+            <HospitalMap
+              center={directoryData.center}
+              locationLabel={directoryData.resolvedLocation.displayLabel}
+              radiusKm={directoryData.radiusKm}
+              facilities={directoryData.hospitals}
+              selectedFacilityId={selectedFacilityId}
+              onSelectFacility={(id) => setSelectedFacilityId(id)}
+            />
+          </Suspense>
+        </section>
+      )}
+
+      {/* Empty Results State */}
+      {!loading &&
+        directoryData &&
+        !directoryData.fallback &&
+        !directoryData.invalidLocation &&
+        directoryData.hospitals.length === 0 && (
+          <div className="clinical-card p-6 text-center space-y-3">
+            <Building2 className="w-7 h-7 text-slate-400 mx-auto" aria-hidden="true" />
+            <h3 className="font-semibold text-slate-900 text-base">
+              No hospitals or clinics found within {directoryData.radiusKm} km of{' '}
+              {directoryData.resolvedLocation.displayLabel}
+            </h3>
+            <p className="text-xs sm:text-sm text-slate-600 max-w-lg mx-auto">
+              OpenStreetMap coverage varies by region. Try expanding the search radius or opening
+              an external map search. MediSense AI never fabricates substitute listings.
+            </p>
+            <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+              {radiusKm < 50 && (
+                <Button variant="primary" size="sm" onClick={() => handleRadiusChange(50)}>
+                  Expand Radius to 50 km
+                </Button>
+              )}
+              <a
+                href={`https://www.google.com/maps/search/hospitals+near+${encodeURIComponent(
+                  directoryData.resolvedLocation.displayLabel
+                )}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 text-xs font-semibold text-teal-800 hover:underline"
+              >
+                Search on Google Maps
+                <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+              </a>
+            </div>
+          </div>
+        )}
+
+      {/* SECTION 4: Categorized Nearby Facilities (Hospitals first, then Clinics & Other) */}
+      {!loading && directoryData && directoryData.hospitals.length > 0 && (
+        <section className="space-y-6" aria-label="Nearby healthcare facility listings">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+            <span>
+              Found <strong>{hospitalsOnly.length}</strong> hospital(s) and{' '}
+              <strong>{clinicsAndOther.length}</strong> clinic/other listing(s) within{' '}
+              <strong>{directoryData.radiusKm} km</strong> of{' '}
+              <strong>{directoryData.resolvedLocation.displayLabel}</strong> (approximate
+              straight-line distances).
+            </span>
+            <span>Source: {directoryData.sourceAttribution}</span>
+          </div>
+
+          {hospitalsOnly.length > 0 && (
+            <div className="space-y-2">
+              <h3 className="text-sm font-bold uppercase tracking-wider text-slate-700">
+                Hospitals ({hospitalsOnly.length})
+              </h3>
+              <div className="divide-y divide-slate-200 border border-slate-200 rounded-lg overflow-hidden">
+                {hospitalsOnly.map((facility) => (
+                  <FacilityCard
+                    key={facility.id}
+                    facility={facility}
+                    isSelected={selectedFacilityId === facility.id}
+                    onSelect={() => setSelectedFacilityId(facility.id)}
+                  />
+                ))}
+              </div>
+            </div>
+          )}
+
+          {clinicsAndOther.length > 0 && (
+            <div className="space-y-2">
+              <h3 className="text-sm font-bold uppercase tracking-wider text-slate-700">
+                Clinics &amp; Other Healthcare Facilities ({clinicsAndOther.length})
+              </h3>
+              <div className="divide-y divide-slate-200 border border-slate-200 rounded-lg overflow-hidden">
+                {clinicsAndOther.map((facility) => (
+                  <FacilityCard
+                    key={facility.id}
+                    facility={facility}
+                    isSelected={selectedFacilityId === facility.id}
+                    onSelect={() => setSelectedFacilityId(facility.id)}
+                  />
+                ))}
+              </div>
+            </div>
+          )}
+
+          <p className="text-xs text-slate-500">
+            Map-source presence (OpenStreetMap or Google Places listing) does not verify clinical
+            accreditation, current operating hours, bed availability, or emergency capability.
+          </p>
+        </section>
+      )}
+
+      {/* Care Level Reference Guide */}
+      <section className="space-y-4 pt-2">
         <h2 className="text-lg font-bold text-slate-900">Care Level Guide</h2>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {CARE_CATEGORIES.map((item) => {

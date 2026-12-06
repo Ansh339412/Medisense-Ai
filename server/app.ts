@@ -16,18 +16,37 @@ export interface AppOptions {
   fetchImpl?: typeof fetch;
 }
 
-const hospitalsQuerySchema = z.object({
-  location: z
-    .string()
-    .trim()
-    .min(2, 'Location must be at least 2 characters.')
-    .max(100, 'Location must be 100 characters or fewer.')
-    .regex(/^[a-zA-Z0-9\s,.\-()]+$/, 'Location contains unsupported characters.')
-    .optional(),
-  lat: z.coerce.number().min(-90).max(90).optional(),
-  lng: z.coerce.number().min(-180).max(180).optional(),
-  radiusKm: z.coerce.number().min(1).max(50).default(25),
-});
+const hospitalsQuerySchema = z
+  .object({
+    location: z
+      .string()
+      .trim()
+      .min(2, 'Location must be at least 2 characters.')
+      .max(100, 'Location must be 100 characters or fewer.')
+      .regex(/^[a-zA-Z0-9\s,.\-()'/]+$/, 'Location contains unsupported characters.')
+      .optional(),
+    lat: z.coerce.number().min(-90, 'Latitude must be between -90 and 90.').max(90, 'Latitude must be between -90 and 90.').optional(),
+    lng: z.coerce.number().min(-180, 'Longitude must be between -180 and 180.').max(180, 'Longitude must be between -180 and 180.').optional(),
+    radiusKm: z.coerce.number().min(1).max(50).default(10),
+  })
+  .superRefine((data, ctx) => {
+    const hasLat = typeof data.lat === 'number' && Number.isFinite(data.lat);
+    const hasLng = typeof data.lng === 'number' && Number.isFinite(data.lng);
+    const hasLocation = Boolean(data.location && data.location.trim().length >= 2);
+
+    if (hasLat !== hasLng) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Both latitude and longitude must be provided together.',
+      });
+    }
+    if (!hasLat && !hasLng && !hasLocation) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Provide either a valid latitude/longitude pair or a location query.',
+      });
+    }
+  });
 
 const medlineQuerySchema = z.object({
   term: z

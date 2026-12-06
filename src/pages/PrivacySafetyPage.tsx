@@ -59,6 +59,20 @@ export function PrivacySafetyPage() {
               Explainer is isolated from symptom assessments and blocks personal identifiers.
             </p>
           </div>
+          <div className="bg-slate-50 border border-slate-200 rounded-lg p-4 sm:col-span-2">
+            <div className="font-semibold text-[#0B1F3A] flex items-center gap-1.5">
+              <Lock className="w-4 h-4 text-teal-700" aria-hidden="true" />
+              Location Data &amp; Nearby Healthcare Discovery
+            </div>
+            <p className="text-xs text-slate-600 mt-1.5 leading-relaxed">
+              Browser location permission is requested only when you visit the Healthcare Navigation
+              page—never on the landing page or during symptom assessment. When granted, coordinates
+              are rounded to 3 decimal places (~110 m precision) before querying the server to
+              resolve a readable locality (via OpenStreetMap Nominatim) and find nearby hospitals
+              and clinics. Coordinates are never saved in localStorage, sessionStorage, cookies, or
+              user profiles, and can be cleared at any time with one click.
+            </p>
+          </div>
         </div>
       </section>
 

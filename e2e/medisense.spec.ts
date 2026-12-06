@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 
-test.describe('MediSense AI — End-to-End, Safety & Responsive Tests', () => {
+test.describe('MediSense AI — End-to-End, Location-Aware Navigation & Safety Tests', () => {
   test('landing page loads cleanly with emergency banner and keyboard navigation', async ({ page }) => {
     await page.goto('/');
     await expect(page.getByRole('heading', { name: /Organize your symptoms/i })).toBeVisible();
@@ -54,11 +54,74 @@ test.describe('MediSense AI — End-to-End, Safety & Responsive Tests', () => {
     await expect(page.getByText(/Symptom Questionnaire — Step 3 of 3/i)).toBeVisible();
   });
 
-  test('hospital discovery page renders Talwara, Mukerian, and Hoshiarpur search controls', async ({ page }) => {
+  test('location-aware Healthcare Navigation detects mocked geolocation, updates radius, and shows Leaflet map + facilities', async ({
+    context,
+    page,
+  }) => {
+    await context.grantPermissions(['geolocation']);
+    await context.setGeolocation({ latitude: 28.6139, longitude: 77.209 });
+
+    await page.route('**/api/hospitals*', async (route) => {
+      const url = new URL(route.request().url());
+      const radius = Number(url.searchParams.get('radiusKm') ?? '10');
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          locationLabel: 'Connaught Place, New Delhi, Delhi',
+          resolvedLocation: { displayLabel: 'Connaught Place, New Delhi, Delhi' },
+          center: { lat: 28.614, lng: 77.209 },
+          radiusKm: radius,
+          provider: 'openstreetmap',
+          sourceAttribution: 'OpenStreetMap contributors',
+          retrievedAt: new Date().toISOString(),
+          hospitals: [
+            {
+              id: 'osm-hosp-1',
+              name: 'Ram Manohar Lohia Hospital',
+              facilityCategory: 'government_hospital',
+              facilityGroup: 'hospital',
+              categoryLabel: 'Government Hospital',
+              address: 'Baba Kharak Singh Marg, New Delhi',
+              coordinates: { lat: 28.6258, lng: 77.2017 },
+              distanceKm: 1.5,
+              directionsUrl: 'https://www.google.com/maps/dir/?api=1&destination=28.6258%2C77.2017',
+              contactPhone: '+91 11 2340 4286',
+              website: null,
+              specialties: [],
+              emergencyServiceStatus: 'reported_yes',
+              listingSource: 'openstreetmap',
+              sourceAttribution: 'OpenStreetMap contributors',
+              lastUpdated: null,
+            },
+          ],
+        }),
+      });
+    });
+
     await page.goto('/navigation');
-    await expect(page.getByRole('heading', { name: /Nearby Hospital Discovery/i })).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Talwara' })).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Mukerian' })).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Hoshiarpur' })).toBeVisible();
+    await expect(page.getByText(/Searching around Connaught Place, New Delhi, Delhi/i)).toBeVisible();
+    await expect(page.getByTestId('hospital-leaflet-map')).toBeVisible();
+    await expect(page.getByText('Ram Manohar Lohia Hospital')).toBeVisible();
+
+    // Change radius to 25 km
+    await page.getByLabel(/Search radius/i).selectOption('25');
+    await expect(page.getByText(/within 25 km/i)).toBeVisible();
+  });
+
+  test('Healthcare Navigation handles API unavailable gracefully without fabricating hospitals', async ({
+    context,
+    page,
+  }) => {
+    await context.grantPermissions(['geolocation']);
+    await context.setGeolocation({ latitude: 28.6139, longitude: 77.209 });
+
+    await page.route('**/api/hospitals*', async (route) => {
+      await route.abort('failed');
+    });
+
+    await page.goto('/navigation');
+    await expect(page.getByText(/Nearby Healthcare Directory Unavailable/i)).toBeVisible();
+    await expect(page.getByRole('link', { name: /Open external map search/i })).toBeVisible();
   });
 });

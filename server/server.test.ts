@@ -2,6 +2,12 @@
 import request from 'supertest';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createApp } from './app';
+import {
+  classifyHealthcareFacility,
+  clearHospitalServiceCaches,
+  deduplicateAndSortFacilities,
+  haversineDistanceKm,
+} from './services/hospitals';
 import { parseMedlinePlusXml } from './services/medlineplus';
 
 describe('MediSense AI API — Security & Validation Suite', () => {
@@ -234,47 +240,134 @@ describe('MediSense AI API — Security & Validation Suite', () => {
     expect(res.headers['access-control-allow-origin']).toBe('https://ansh339412.github.io');
   });
 
-  it('returns verified hospital records for Talwara / Mukerian / Hoshiarpur and handles upstream failures without fabricating data', async () => {
-    const mockOverpassFetch = (async () =>
-      new Response(
-        JSON.stringify({
-          elements: [
-            {
-              id: 1001,
-              type: 'node',
-              lat: 31.9512,
-              lon: 75.8691,
-              timestamp: '2026-06-01T10:00:00Z',
-              tags: {
-                name: 'BBMB Hospital Talwara',
-                amenity: 'hospital',
-                'addr:city': 'Talwara',
-                'addr:state': 'Punjab',
-                emergency: 'yes',
-              },
+  it('validates hospital coordinates strictly, performs reverse geocoding, filters by radius, classifies facilities, and never fabricates data', async () => {
+    clearHospitalServiceCaches();
+    const baseApp = createApp();
+
+    // Missing both coords and location -> 400
+    const emptyRes = await request(baseApp).get('/api/hospitals?radiusKm=10');
+    expect(emptyRes.status).toBe(400);
+
+    // Incomplete coordinate pair -> 400
+    const halfCoords = await request(baseApp).get('/api/hospitals?lat=28.6139&radiusKm=10');
+    expect(halfCoords.status).toBe(400);
+    expect(halfCoords.body.error).toContain('Both latitude and longitude');
+
+    // Invalid out-of-range latitude -> 400
+    const invalidCoords = await request(baseApp).get('/api/hospitals?lat=99&lng=77&radiusKm=10');
+    expect(invalidCoords.status).toBe(400);
+
+    // Coordinate search with reverse geocoding + strict radius filter + hospital vs clinic classification
+    const mockFetch = (async (url: string | URL) => {
+      const urlStr = String(url);
+      if (urlStr.includes('/reverse')) {
+        return new Response(
+          JSON.stringify({
+            address: {
+              suburb: 'Connaught Place',
+              city: 'New Delhi',
+              state: 'Delhi',
+              country: 'India',
             },
-          ],
-        }),
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (urlStr.includes('overpass')) {
+        return new Response(
+          JSON.stringify({
+            elements: [
+              {
+                id: 101,
+                type: 'node',
+                lat: 28.620,
+                lon: 77.210,
+                timestamp: '2026-06-01T10:00:00Z',
+                tags: {
+                  name: 'Central Government Hospital',
+                  amenity: 'hospital',
+                  emergency: 'yes',
+                },
+              },
+              {
+                id: 102,
+                type: 'node',
+                lat: 28.615,
+                lon: 77.211,
+                tags: {
+                  name: 'Neighborhood Health Clinic',
+                  amenity: 'clinic',
+                },
+              },
+              {
+                id: 103,
+                type: 'node',
+                lat: 28.800, // ~20 km away -> MUST be filtered out for radiusKm=10
+                lon: 77.210,
+                tags: {
+                  name: 'Far Away Hospital',
+                  amenity: 'hospital',
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      // Nominatim duplicate of Central Government Hospital to verify deduplication
+      return new Response(
+        JSON.stringify([
+          {
+            place_id: 999,
+            name: 'Central Government Hospital',
+            display_name: 'Central Government Hospital, New Delhi',
+            lat: '28.6201',
+            lon: '77.2101',
+            type: 'hospital',
+            extratags: { phone: '+91-11-23456789' },
+          },
+        ]),
         { status: 200, headers: { 'Content-Type': 'application/json' } }
-      )) as typeof fetch;
+      );
+    }) as typeof fetch;
 
-    const app = createApp({ fetchImpl: mockOverpassFetch });
-    const okRes = await request(app).get('/api/hospitals?location=Talwara&radiusKm=25');
+    const app = createApp({ fetchImpl: mockFetch });
+    const okRes = await request(app).get('/api/hospitals?lat=28.6139&lng=77.2090&radiusKm=10');
     expect(okRes.status).toBe(200);
-    expect(okRes.body.hospitals).toHaveLength(1);
-    expect(okRes.body.hospitals[0].name).toBe('BBMB Hospital Talwara');
-    expect(okRes.body.hospitals[0].emergencyServiceStatus).toBe('reported_yes');
-    expect(okRes.body.hospitals[0].contactPhone).toBeNull();
+    expect(okRes.body.locationLabel).toBe('Connaught Place, New Delhi, Delhi');
+    expect(okRes.body.hospitals).toHaveLength(2); // Far Away Hospital excluded + duplicate merged
+    expect(okRes.body.hospitals[0].name).toBe('Central Government Hospital');
+    expect(okRes.body.hospitals[0].facilityGroup).toBe('hospital');
+    expect(okRes.body.hospitals[0].facilityCategory).toBe('government_hospital');
+    expect(okRes.body.hospitals[0].contactPhone).toBe('+91-11-23456789'); // Enriched from dedupe
+    expect(okRes.body.hospitals[1].name).toBe('Neighborhood Health Clinic');
+    expect(okRes.body.hospitals[1].facilityGroup).toBe('clinic_or_other');
 
-    // Upstream failure must return empty list + fallback notice (never fabricated hospitals)
+    // Upstream failure must return approximate label + empty list + fallback (never Talwara or fabricated data)
+    clearHospitalServiceCaches();
     const failingApp = createApp({
       fetchImpl: (async () => {
         throw new Error('Network error');
       }) as typeof fetch,
     });
-    const failRes = await request(failingApp).get('/api/hospitals?location=Mukerian&radiusKm=25');
+    const failRes = await request(failingApp).get('/api/hospitals?lat=51.5074&lng=-0.1278&radiusKm=10');
     expect(failRes.status).toBe(200);
     expect(failRes.body.fallback).toBe(true);
+    expect(failRes.body.locationLabel).toBe('Approximate detected location');
     expect(failRes.body.hospitals).toHaveLength(0);
+  });
+
+  it('classifies healthcare categories accurately and computes Haversine distances', () => {
+    expect(classifyHealthcareFacility('District Civil Hospital', { amenity: 'hospital' }).facilityCategory).toBe(
+      'government_hospital'
+    );
+    expect(classifyHealthcareFacility('City Clinic', { amenity: 'clinic' }).facilityGroup).toBe(
+      'clinic_or_other'
+    );
+    expect(classifyHealthcareFacility('Block CHC', { amenity: 'clinic' }).facilityCategory).toBe(
+      'community_health_centre'
+    );
+    expect(haversineDistanceKm(28.6139, 77.209, 28.6139, 77.209)).toBe(0);
+    expect(deduplicateAndSortFacilities([])).toEqual([]);
   });
 });
