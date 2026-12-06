@@ -35,12 +35,14 @@ export function HospitalMap({
       scrollWheelZoom: false,
     });
 
-    L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', {
-      attribution:
-        '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors &copy; <a href="https://carto.com/attributions">CARTO</a>',
-      subdomains: 'abcd',
-      maxZoom: 19,
-    }).addTo(map);
+    L.tileLayer(
+      'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
+      {
+        attribution:
+          'Tiles &copy; <a href="https://www.esri.com/">Esri</a> &mdash; Source: Esri, TomTom, Garmin, FAO, NOAA, USGS',
+        maxZoom: 19,
+      }
+    ).addTo(map);
 
     const group = L.layerGroup().addTo(map);
     const markersMap = markerByIdRef.current;
@@ -155,7 +157,7 @@ export function HospitalMap({
             Clinic / Other
           </span>
         </div>
-        <span>Map data © OpenStreetMap contributors</span>
+        <span>Map tiles © Esri • Facility data © OpenStreetMap contributors</span>
       </div>
     </div>
   );
