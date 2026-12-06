@@ -6,7 +6,6 @@ import {
   CalendarClock,
   ClipboardList,
   FileText,
-  FlaskConical,
   Info,
   PhoneCall,
   Printer,
@@ -84,8 +83,7 @@ const REPORT_NAV = [
 ];
 
 export function AssessmentResultsPage() {
-  const { assessment, evaluation, isSyntheticDemoSession, updateAssessment, resetSession } =
-    useAssessment();
+  const { assessment, evaluation, updateAssessment, resetSession } = useAssessment();
   const navigate = useNavigate();
 
   const [plainLanguageResult, setPlainLanguageResult] = useState<AiExplainerResponse | null>(null);
@@ -107,12 +105,6 @@ export function AssessmentResultsPage() {
             className="inline-flex items-center px-4 py-2.5 rounded-md bg-teal-700 hover:bg-teal-800 text-white text-sm font-semibold"
           >
             Start Symptom Questionnaire
-          </Link>
-          <Link
-            to="/demo"
-            className="inline-flex items-center px-4 py-2.5 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-sm font-semibold"
-          >
-            Open Synthetic Demo
           </Link>
         </div>
       </div>
@@ -151,7 +143,7 @@ export function AssessmentResultsPage() {
     setPlainLanguageLoading(true);
     setPlainLanguageError('');
     try {
-      const abstractedPrompt = `Explain in plain educational language why a healthcare navigation prototype categorized a general visit as "${evaluation.careLevelTitle}" based on rules: ${evaluation.triggeredRules
+      const abstractedPrompt = `Explain in plain educational language why a health-information assessment categorized a general visit as "${evaluation.careLevelTitle}" based on rules: ${evaluation.triggeredRules
         .map((r) => r.category)
         .join(', ')}.`;
       const response = await requestAiExplanation(abstractedPrompt.slice(0, 390));
@@ -193,14 +185,8 @@ export function AssessmentResultsPage() {
             <div className="space-y-1.5">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-xs font-bold uppercase tracking-wider text-teal-800">
-                  MediSense AI Deterministic Health Report
+                  MediSense AI Assessment Report
                 </span>
-                {isSyntheticDemoSession && (
-                  <Badge variant="synthetic">
-                    <FlaskConical className="w-3 h-3" aria-hidden="true" />
-                    Synthetic Demo Data
-                  </Badge>
-                )}
               </div>
               <h1 className="text-2xl sm:text-3xl font-bold text-slate-900 tracking-tight">
                 Structured Care & Consultation Guidance
@@ -235,16 +221,6 @@ export function AssessmentResultsPage() {
               </Button>
             </div>
           </header>
-
-          {isSyntheticDemoSession && (
-            <div className="px-6 sm:px-8 py-3 bg-slate-900 text-slate-100 text-xs flex items-center gap-2">
-              <FlaskConical className="w-4 h-4 text-teal-400 shrink-0" aria-hidden="true" />
-              <span>
-                <strong>Synthetic Demonstration Summary:</strong> Generated from fictional demo
-                inputs — does not represent a real patient.
-              </span>
-            </div>
-          )}
 
           {/* 1. Assessment Summary */}
           <section id="sec-1-summary" className="p-6 sm:p-8 space-y-4 print-break-inside-avoid">
@@ -282,7 +258,7 @@ export function AssessmentResultsPage() {
           {/* 2. Recommended Urgency */}
           <section id="sec-2-urgency" className="p-6 sm:p-8 space-y-4 print-break-inside-avoid">
             <h2 className="text-xs font-bold uppercase tracking-wider text-slate-500">
-              2. Recommended Urgency (Prototype Category)
+              2. Recommended Urgency
             </h2>
             <div className={`rounded-lg border p-5 space-y-2.5 ${urgencyStyle.container}`}>
               <div className="flex flex-wrap items-center gap-2.5">
@@ -297,7 +273,7 @@ export function AssessmentResultsPage() {
               </div>
               <p className="text-sm text-slate-800 leading-relaxed">{evaluation.careLevelSummary}</p>
               <p className="text-xs text-slate-600">
-                Deterministic prototype category — not a clinically validated diagnosis or triage
+                Rule-based care guidance — not a clinically validated diagnosis or medical triage
                 decision. All underlying rules are marked <strong>Pending Clinical Approval</strong>.
               </p>
             </div>
@@ -588,7 +564,7 @@ export function AssessmentResultsPage() {
               </h2>
               <p className="text-xs text-slate-600 leading-relaxed">
                 <strong className="text-slate-900">Not a Medical Diagnosis:</strong> MediSense AI
-                is an informational prototype for symptom structuring and consultation preparation.
+                is a health-information and symptom-assessment platform for consultation preparation.
                 It is not clinically validated, is not a certified medical device, does not prescribe
                 medications, and does not replace evaluation by a licensed healthcare professional.
               </p>

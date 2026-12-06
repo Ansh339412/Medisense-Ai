@@ -3,11 +3,10 @@ import {
   CheckCircle2,
   Download,
   FileText,
-  FlaskConical,
   Plus,
   Trash2,
 } from 'lucide-react';
-import { Link, useLocation } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import { useAssessment } from '../context/AssessmentContext';
 import { SYMPTOM_CATALOG } from '../data/symptoms';
 import { exportConsultationPdf } from '../utils/pdfExport';
@@ -19,10 +18,8 @@ const DEFAULT_QUESTIONS = [
 ];
 
 export function ConsultationPrepPage() {
-  const { assessment, evaluation, isSyntheticDemoSession } = useAssessment();
-  const location = useLocation();
-  const routeState = location.state as { demoGoal?: string } | null;
-  const [visitGoal, setVisitGoal] = useState(routeState?.demoGoal ?? '');
+  const { assessment, evaluation } = useAssessment();
+  const [visitGoal, setVisitGoal] = useState('');
   const [currentMedicationsNote, setCurrentMedicationsNote] = useState('');
   const [allergiesNote, setAllergiesNote] = useState('');
   const [questions, setQuestions] = useState<string[]>(
@@ -79,19 +76,6 @@ export function ConsultationPrepPage() {
           Export PDF Summary
         </button>
       </div>
-
-      {isSyntheticDemoSession && (
-        <div
-          role="note"
-          className="bg-[#0B1F3A] text-slate-100 rounded-xl px-4 py-3 text-xs sm:text-sm flex items-center gap-2.5"
-        >
-          <FlaskConical className="w-4 h-4 text-teal-400 shrink-0" aria-hidden="true" />
-          <span>
-            <strong>Synthetic Demonstration Report:</strong> Populated with fictional demo inputs
-            for hackathon evaluation — not real patient information.
-          </span>
-        </div>
-      )}
 
       {exportedMessage && (
         <div

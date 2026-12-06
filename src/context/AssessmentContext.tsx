@@ -45,12 +45,10 @@ export function pruneIrrelevantFollowUpAnswers(
 interface AssessmentContextValue {
   assessment: AssessmentInput;
   evaluation: SafetyEvaluationResult | null;
-  isSyntheticDemoSession: boolean;
   updateAssessment: (partial: Partial<AssessmentInput>) => void;
   toggleSymptom: (symptomId: string) => void;
   setFollowUpAnswer: (questionId: string, value: string) => void;
   runEvaluation: (overrideInput?: AssessmentInput) => SafetyEvaluationResult;
-  loadSyntheticScenario: (input: AssessmentInput, evaluateImmediately?: boolean) => SafetyEvaluationResult | null;
   resetSession: () => void;
   hasActiveData: boolean;
 }
@@ -61,7 +59,6 @@ export function AssessmentProvider({ children }: { children: React.ReactNode }) 
   // Strictly in-memory session-only state: NEVER persisted to localStorage, sessionStorage, or cookies.
   const [assessment, setAssessment] = useState<AssessmentInput>(INITIAL_ASSESSMENT);
   const [evaluation, setEvaluation] = useState<SafetyEvaluationResult | null>(null);
-  const [isSyntheticDemoSession, setIsSyntheticDemoSession] = useState(false);
 
   const updateAssessment = useCallback((partial: Partial<AssessmentInput>) => {
     setAssessment((prev) => {
@@ -137,36 +134,12 @@ export function AssessmentProvider({ children }: { children: React.ReactNode }) 
     [assessment]
   );
 
-  const loadSyntheticScenario = useCallback(
-    (input: AssessmentInput, evaluateImmediately = false) => {
-      const cleanedInput: AssessmentInput = {
-        ...input,
-        followUpAnswers: pruneIrrelevantFollowUpAnswers(
-          input.followUpAnswers,
-          input.selectedSymptomIds,
-          input.ageRange
-        ),
-      };
-      setAssessment(cleanedInput);
-      setIsSyntheticDemoSession(true);
-      if (evaluateImmediately) {
-        const result = evaluateAssessment(cleanedInput);
-        setEvaluation(result);
-        return result;
-      }
-      setEvaluation(null);
-      return null;
-    },
-    []
-  );
-
   const resetSession = useCallback(() => {
     setAssessment((prev) => ({
       ...INITIAL_ASSESSMENT,
       countryCode: prev.countryCode,
     }));
     setEvaluation(null);
-    setIsSyntheticDemoSession(false);
   }, []);
 
   const hasActiveData = useMemo(() => {
@@ -174,33 +147,28 @@ export function AssessmentProvider({ children }: { children: React.ReactNode }) 
       assessment.selectedSymptomIds.length > 0 ||
       Boolean(assessment.mainSymptomId) ||
       Boolean(assessment.customSymptomNotes.trim()) ||
-      evaluation !== null ||
-      isSyntheticDemoSession
+      evaluation !== null
     );
-  }, [assessment, evaluation, isSyntheticDemoSession]);
+  }, [assessment, evaluation]);
 
   const value = useMemo<AssessmentContextValue>(
     () => ({
       assessment,
       evaluation,
-      isSyntheticDemoSession,
       updateAssessment,
       toggleSymptom,
       setFollowUpAnswer,
       runEvaluation,
-      loadSyntheticScenario,
       resetSession,
       hasActiveData,
     }),
     [
       assessment,
       evaluation,
-      isSyntheticDemoSession,
       updateAssessment,
       toggleSymptom,
       setFollowUpAnswer,
       runEvaluation,
-      loadSyntheticScenario,
       resetSession,
       hasActiveData,
     ]

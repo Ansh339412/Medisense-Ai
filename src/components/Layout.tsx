@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Link, NavLink, useNavigate } from 'react-router-dom';
+import React, { useEffect, useState } from 'react';
+import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { Activity, Menu, PhoneCall, RotateCcw, X } from 'lucide-react';
 import { useAssessment } from '../context/AssessmentContext';
 import { COUNTRIES, getCountryConfig } from '../data/countries';
@@ -12,11 +12,28 @@ const PRIMARY_NAV = [
   { to: '/privacy-safety', label: 'Safety & Privacy' },
 ];
 
+const ROUTE_TITLES: Record<string, string> = {
+  '/': 'MediSense AI — Health Information & Symptom Assessment',
+  '/assessment': 'Health Assessment Overview — MediSense AI',
+  '/questionnaire': 'Symptom Questionnaire — MediSense AI',
+  '/results': 'Assessment Report — MediSense AI',
+  '/library': 'Health Information Library — MediSense AI',
+  '/navigation': 'Healthcare Navigation & Nearby Facilities — MediSense AI',
+  '/consultation': 'Doctor Consultation Preparation — MediSense AI',
+  '/explainer': 'Health Education Explainer — MediSense AI',
+  '/privacy-safety': 'Privacy, Security & Clinical Safety — MediSense AI',
+};
+
 export function Layout({ children }: { children: React.ReactNode }) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const { assessment, updateAssessment, resetSession, hasActiveData } = useAssessment();
   const navigate = useNavigate();
+  const location = useLocation();
   const country = getCountryConfig(assessment.countryCode);
+
+  useEffect(() => {
+    document.title = ROUTE_TITLES[location.pathname] ?? 'Page Not Found — MediSense AI';
+  }, [location.pathname]);
 
   const handleReset = () => {
     resetSession();
@@ -39,7 +56,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
           <div className="flex items-center gap-2">
             <PhoneCall className="w-3.5 h-3.5 text-teal-400 shrink-0" aria-hidden="true" />
             <span>
-              Informational prototype — <strong>not a medical diagnosis</strong>. Emergency in{' '}
+              Health information platform — <strong>not a medical diagnosis</strong>. Emergency in{' '}
               <strong>{country.name}</strong>:{' '}
               <strong className="text-white tabular-nums">{country.primaryEmergency.number}</strong>
               {country.code === 'IN' && (
@@ -102,18 +119,6 @@ export function Layout({ children }: { children: React.ReactNode }) {
                 {item.label}
               </NavLink>
             ))}
-            <NavLink
-              to="/demo"
-              className={({ isActive }) =>
-                `ml-1 px-2.5 py-1.5 rounded-md text-xs font-semibold border transition-colors ${
-                  isActive
-                    ? 'bg-slate-900 text-white border-slate-900'
-                    : 'text-slate-700 border-slate-300 hover:bg-slate-50'
-                }`
-              }
-            >
-              Demo
-            </NavLink>
           </nav>
 
           {/* Right Actions */}
@@ -164,17 +169,6 @@ export function Layout({ children }: { children: React.ReactNode }) {
                 {item.label}
               </NavLink>
             ))}
-            <NavLink
-              to="/demo"
-              onClick={() => setMobileMenuOpen(false)}
-              className={({ isActive }) =>
-                `block px-3 py-2 rounded-md text-sm font-medium ${
-                  isActive ? 'bg-slate-100 text-slate-900' : 'text-slate-700 hover:bg-slate-50'
-                }`
-              }
-            >
-              Guided Synthetic Demo
-            </NavLink>
             <div className="pt-2 border-t border-slate-100 flex items-center gap-2">
               <Link
                 to="/questionnaire"
@@ -207,21 +201,21 @@ export function Layout({ children }: { children: React.ReactNode }) {
       <footer className="bg-white border-t border-slate-200 mt-16 no-print">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 py-8 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 text-xs text-slate-500">
           <div className="space-y-1">
-            <div className="font-semibold text-slate-800">MediSense AI — Health Assessment Prototype</div>
+            <div className="font-semibold text-slate-800">MediSense AI</div>
             <p>
-              Educational symptom structuring and consultation preparation. Not a diagnostic device
-              or emergency response service. Health library powered by NIH MedlinePlus.
+              Health-information and symptom-assessment platform. Not a diagnostic device or
+              emergency response service. Health library powered by NIH MedlinePlus.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-4 shrink-0">
             <Link to="/explainer" className="hover:text-slate-900">
-              AI Explainer
+              Health Explainer
             </Link>
-            <Link to="/demo" className="hover:text-slate-900">
-              Guided Demo
+            <Link to="/library" className="hover:text-slate-900">
+              Health Library
             </Link>
             <Link to="/privacy-safety" className="hover:text-slate-900">
-              Safety & Privacy
+              Safety &amp; Privacy
             </Link>
           </div>
         </div>

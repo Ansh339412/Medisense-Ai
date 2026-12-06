@@ -5,7 +5,6 @@ import {
   ArrowLeft,
   ArrowRight,
   Check,
-  FlaskConical,
   Search,
   SkipForward,
 } from 'lucide-react';
@@ -59,7 +58,6 @@ const ONSET_OPTIONS: Array<{ value: SymptomOnset; label: string }> = [
 export function SymptomQuestionnairePage() {
   const {
     assessment,
-    isSyntheticDemoSession,
     updateAssessment,
     toggleSymptom,
     setFollowUpAnswer,
@@ -150,16 +148,6 @@ export function SymptomQuestionnairePage() {
     <div className="max-w-4xl mx-auto px-4 sm:px-6 py-10 space-y-6">
       {/* Header & Numbered Clinical Stepper */}
       <div className="space-y-4">
-        {isSyntheticDemoSession && (
-          <div className="bg-teal-50 border border-teal-200 rounded-lg px-4 py-2.5 text-xs text-teal-900 flex items-center gap-2">
-            <FlaskConical className="w-4 h-4 text-teal-700 shrink-0" aria-hidden="true" />
-            <span>
-              <strong>Synthetic Demo Data Active:</strong> Fictional demonstration values loaded —
-              not a real patient record.
-            </span>
-          </div>
-        )}
-
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
             <p className="text-xs font-semibold uppercase tracking-wider text-teal-700">

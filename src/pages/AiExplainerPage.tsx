@@ -60,12 +60,12 @@ export function AiExplainerPage() {
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <p className="text-xs font-semibold uppercase tracking-wider text-teal-700">
-            Educational Assistant (Optional Gemini Integration)
+            General Health Education Assistant
           </p>
-          <h1 className="text-3xl font-bold text-[#0B1F3A] mt-1">AI Health Explainer</h1>
+          <h1 className="text-3xl font-bold text-[#0B1F3A] mt-1">Health Education Explainer</h1>
           <p className="text-slate-600 mt-2 text-sm sm:text-base max-w-2xl">
-            Ask general health literacy questions using synthetic demonstration topics. This
-            assistant never accesses your symptom assessment and never diagnoses or prescribes.
+            Ask general health literacy questions in plain language. This assistant is strictly
+            separate from your symptom assessment and never diagnoses or prescribes.
           </p>
         </div>
 
@@ -90,12 +90,12 @@ export function AiExplainerPage() {
         <Lock className="w-5 h-5 text-teal-400 shrink-0 mt-0.5" aria-hidden="true" />
         <div className="text-xs sm:text-sm space-y-1">
           <div className="font-semibold text-white">
-            Strict Privacy Guardrail — Synthetic Educational Questions Only
+            Privacy Notice — General Health Education Questions Only
           </div>
           <p className="text-slate-300 leading-relaxed">
-            Do <strong>not</strong> enter real patient symptoms, names, ages, medical records,
-            email addresses, or phone numbers here. Your Symptom Assessment stays strictly in local
-            browser memory and is never sent to Gemini.
+            Do <strong>not</strong> enter personal symptoms, names, ages, medical records, email
+            addresses, or phone numbers here. Your Symptom Assessment remains strictly in local
+            browser memory and is never sent to external AI services.
           </p>
         </div>
       </div>
@@ -103,7 +103,7 @@ export function AiExplainerPage() {
       {/* Synthetic Demonstration Prompts */}
       <div className="clinical-card p-5 space-y-3">
         <h2 className="text-sm font-semibold text-[#0B1F3A]">
-          Try a Synthetic Educational Example
+          Common Health Education Questions
         </h2>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
           {SYNTHETIC_EXAMPLES.map((example) => (

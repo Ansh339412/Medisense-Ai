@@ -1,5 +1,5 @@
 import { lazy, Suspense } from 'react';
-import { BrowserRouter, HashRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { BrowserRouter, HashRouter, Route, Routes } from 'react-router-dom';
 import { Layout } from './components/Layout';
 import { AssessmentProvider } from './context/AssessmentContext';
 import { LandingPage } from './pages/LandingPage';
@@ -28,8 +28,8 @@ const ConsultationPrepPage = lazy(() =>
 const PrivacySafetyPage = lazy(() =>
   import('./pages/PrivacySafetyPage').then((m) => ({ default: m.PrivacySafetyPage }))
 );
-const GuidedDemoPage = lazy(() =>
-  import('./pages/GuidedDemoPage').then((m) => ({ default: m.GuidedDemoPage }))
+const NotFoundPage = lazy(() =>
+  import('./pages/NotFoundPage').then((m) => ({ default: m.NotFoundPage }))
 );
 
 function RouteFallback() {
@@ -54,8 +54,7 @@ export function AppRoutes() {
           <Route path="/navigation" element={<HealthcareNavigationPage />} />
           <Route path="/consultation" element={<ConsultationPrepPage />} />
           <Route path="/privacy-safety" element={<PrivacySafetyPage />} />
-          <Route path="/demo" element={<GuidedDemoPage />} />
-          <Route path="*" element={<Navigate to="/" replace />} />
+          <Route path="*" element={<NotFoundPage />} />
         </Routes>
       </Suspense>
     </Layout>

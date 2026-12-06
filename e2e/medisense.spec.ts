@@ -4,7 +4,7 @@ test.describe('MediSense AI — End-to-End, Location-Aware Navigation & Safety T
   test('landing page loads cleanly with emergency banner and keyboard navigation', async ({ page }) => {
     await page.goto('/');
     await expect(page.getByRole('heading', { name: /Organize your symptoms/i })).toBeVisible();
-    await expect(page.getByText(/Informational prototype/i)).toBeVisible();
+    await expect(page.getByText(/Health information platform/i)).toBeVisible();
     await expect(page.getByText('112').first()).toBeVisible();
 
     await page.keyboard.press('Tab');
@@ -47,11 +47,10 @@ test.describe('MediSense AI — End-to-End, Location-Aware Navigation & Safety T
     await expect(page.getByText('102').first()).toBeVisible();
   });
 
-  test('guided demo opens intended questionnaire steps cleanly', async ({ page }) => {
-    await page.goto('/demo');
-    await expect(page.getByRole('heading', { name: /Guided Product Demonstration/i })).toBeVisible();
-    await page.getByRole('button', { name: /Open Follow-Up Step/i }).click();
-    await expect(page.getByText(/Symptom Questionnaire — Step 3 of 3/i)).toBeVisible();
+  test('unknown route renders helpful 404 page with recovery links', async ({ page }) => {
+    await page.goto('/does-not-exist');
+    await expect(page.getByText(/404 — Page Not Found/i)).toBeVisible();
+    await expect(page.getByRole('link', { name: /Back to Home/i })).toBeVisible();
   });
 
   test('location-aware Healthcare Navigation detects mocked geolocation, updates radius, and shows Leaflet map + facilities', async ({

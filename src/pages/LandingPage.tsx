@@ -1,4 +1,4 @@
-import { ArrowRight, BookOpen, FileText, PhoneCall, ShieldCheck } from 'lucide-react';
+import { ArrowRight, BookOpen, FileText, MapPin, PhoneCall, ShieldCheck } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { useAssessment } from '../context/AssessmentContext';
 import { getCountryConfig } from '../data/countries';
@@ -9,22 +9,23 @@ export function LandingPage() {
 
   return (
     <div className="bg-white">
-      {/* Calm, Editorial Clinical Hero */}
+      {/* Editorial Clinical Hero */}
       <section className="border-b border-slate-200 bg-[#F7F9FA]">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 py-14 sm:py-20">
           <div className="max-w-3xl space-y-6">
             <p className="text-xs font-semibold uppercase tracking-widest text-teal-800">
-              MediSense AI • Symptom Structuring & Care Navigation
+              MediSense AI • Health Information &amp; Symptom Assessment
             </p>
 
             <h1 className="text-3xl sm:text-4xl lg:text-5xl font-bold text-slate-900 tracking-tight leading-[1.15]">
-              Organize your symptoms, check for emergency warning signs, and prepare for a doctor visit.
+              Organize your symptoms, recognize warning signs, and prepare for a doctor visit.
             </h1>
 
             <p className="text-base sm:text-lg text-slate-600 leading-relaxed max-w-2xl">
-              MediSense AI guides you through a structured symptom questionnaire, evaluates
-              predefined safety rules without relying on AI, and produces a transparent summary
-              report you can print or bring to a clinician.
+              MediSense AI is a health-information and symptom-assessment platform that helps you
+              understand reported symptoms, recognize potential emergency warning signs, prepare
+              structured notes for healthcare consultations, and discover nearby healthcare
+              facilities.
             </p>
 
             <div className="flex flex-wrap items-center gap-3 pt-2">
@@ -32,41 +33,42 @@ export function LandingPage() {
                 to="/questionnaire"
                 className="inline-flex items-center gap-2 px-5 py-3 rounded-md bg-teal-700 hover:bg-teal-800 text-white font-semibold text-sm transition-colors"
               >
-                Start Health Assessment
+                Start Symptom Assessment
                 <ArrowRight className="w-4 h-4" aria-hidden="true" />
               </Link>
               <Link
-                to="/demo"
+                to="/navigation"
                 className="inline-flex items-center gap-2 px-5 py-3 rounded-md bg-white hover:bg-slate-50 border border-slate-300 text-slate-900 font-semibold text-sm transition-colors"
               >
-                Try Guided Synthetic Demo
+                <MapPin className="w-4 h-4 text-teal-700" aria-hidden="true" />
+                Find Nearby Healthcare
               </Link>
             </div>
 
             <p className="text-xs text-slate-500 pt-1">
               No account or personal details required. Assessment inputs remain in browser memory
-              only and are cleared when you reset or close this tab.
+              only and are cleared when you reset or close this tab. Not a medical diagnosis.
             </p>
           </div>
         </div>
       </section>
 
-      {/* How the Assessment Works — Clean Editorial Grid (No Floating Card Stack) */}
+      {/* How the Platform Works */}
       <section className="max-w-6xl mx-auto px-4 sm:px-6 py-14">
         <div className="max-w-xl mb-10">
           <h2 className="text-xl sm:text-2xl font-bold text-slate-900">
             How MediSense AI works
           </h2>
           <p className="text-sm text-slate-600 mt-1.5">
-            Deterministic safety checks run locally in your browser. Every recommendation shows
-            which reported answers triggered it.
+            Rule-based safety checks run locally in your browser without relying on AI. Every
+            report shows which reported answers contributed to its guidance.
           </p>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-8 border-t border-slate-200 pt-8">
           <div className="space-y-2">
             <span className="text-xs font-bold uppercase tracking-wider text-teal-800">01 / Intake</span>
-            <h3 className="text-base font-semibold text-slate-900">Describe symptoms cleanly</h3>
+            <h3 className="text-base font-semibold text-slate-900">Describe symptoms clearly</h3>
             <p className="text-sm text-slate-600 leading-relaxed">
               Select symptoms, duration, severity, and onset, then answer relevant, skippable
               follow-up questions.
@@ -77,17 +79,17 @@ export function LandingPage() {
             <span className="text-xs font-bold uppercase tracking-wider text-teal-800">02 / Safety Check</span>
             <h3 className="text-base font-semibold text-slate-900">Deterministic rule evaluation</h3>
             <p className="text-sm text-slate-600 leading-relaxed">
-              Predefined warning rules immediately halt the flow if emergency signs are reported—never
-              waiting for or delegating to an AI model.
+              Predefined emergency rules immediately interrupt the assessment if warning signs are
+              reported—never waiting for or deferring to AI.
             </p>
           </div>
 
           <div className="space-y-2">
-            <span className="text-xs font-bold uppercase tracking-wider text-teal-800">03 / Report</span>
+            <span className="text-xs font-bold uppercase tracking-wider text-teal-800">03 / Preparation</span>
             <h3 className="text-base font-semibold text-slate-900">Transparent consultation report</h3>
             <p className="text-sm text-slate-600 leading-relaxed">
-              Review why a care level was suggested, print the report, or export a clinician-ready
-              PDF summary.
+              Review why a care level was suggested, print or export a clinician-ready PDF, and
+              locate nearby hospitals and clinics.
             </p>
           </div>
         </div>
@@ -105,7 +107,7 @@ export function LandingPage() {
               NIH MedlinePlus Library
             </h3>
             <p className="text-xs text-slate-600 mt-1 leading-relaxed">
-              Search verified public health topics with official National Library of Medicine links.
+              Search public health topics with official National Library of Medicine references.
             </p>
           </Link>
 
@@ -128,10 +130,10 @@ export function LandingPage() {
           >
             <ShieldCheck className="w-5 h-5 text-teal-700 mb-3" aria-hidden="true" />
             <h3 className="font-semibold text-slate-900 text-sm group-hover:text-teal-800">
-              Safety Rules & Privacy Policy
+              Safety Rules &amp; Privacy Policy
             </h3>
             <p className="text-xs text-slate-600 mt-1 leading-relaxed">
-              Inspect every deterministic emergency rule, data flow boundary, and known limitation.
+              Inspect every deterministic emergency rule, location privacy control, and limitation.
             </p>
           </Link>
         </div>

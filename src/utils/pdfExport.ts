@@ -139,7 +139,7 @@ export async function exportConsultationPdf(payload: ConsultationPdfPayload): Pr
   if (payload.evaluation) {
     addHeading('4. Recommended Urgency & Triggered Safety Rules');
     addParagraph(
-      `Prototype Urgency Category: ${payload.evaluation.urgencyCategory.toUpperCase()} — ${payload.evaluation.careLevelTitle}`
+      `Recommended Care Level: ${payload.evaluation.urgencyCategory.toUpperCase()} — ${payload.evaluation.careLevelTitle}`
     );
     addParagraph(payload.evaluation.careLevelSummary);
 
@@ -204,7 +204,7 @@ export async function exportConsultationPdf(payload: ConsultationPdfPayload): Pr
     [185, 28, 28]
   );
   addParagraph(
-    'Clinical Disclaimer: MediSense AI is an informational prototype for symptom structuring and consultation preparation. It is NOT clinically validated, is NOT a diagnostic medical device, and does NOT replace evaluation by a licensed healthcare professional.',
+    'Clinical Disclaimer: MediSense AI is a health-information and symptom-assessment platform for consultation preparation. It is NOT clinically validated, is NOT a diagnostic medical device, and does NOT replace evaluation by a licensed healthcare professional.',
     9,
     [71, 85, 105]
   );

@@ -167,25 +167,10 @@ describe('MediSense AI — Functional UI Integration Tests', () => {
     expect(fetchSpy).toHaveBeenCalledTimes(1);
   });
 
-  it('runs Guided Demo synthetic emergency and routine scenarios without implying real patients or using localStorage', async () => {
-    const user = userEvent.setup();
-    renderAt('/demo');
-
-    expect(await screen.findByRole('heading', { name: /Guided Product Demonstration/i })).toBeInTheDocument();
-    expect(screen.getByText(/Synthetic Demonstration Disclosure/i)).toBeInTheDocument();
-    expect(screen.getAllByText(/does not represent a real patient/i).length).toBeGreaterThan(0);
-
-    // Trigger Synthetic Emergency Scenario (Step 4)
-    await user.click(screen.getByRole('button', { name: /Trigger Synthetic Emergency/i }));
-    expect(await screen.findByTestId('emergency-guidance-screen')).toBeInTheDocument();
-    expect(screen.getByText(/Seek Emergency Medical Assistance Now/i)).toBeInTheDocument();
-
-    // Reset and run Synthetic Routine Summary (Step 5)
-    await user.click(screen.getByRole('button', { name: /Clear Session & Start Over/i }));
-    renderAt('/demo');
-    await user.click(await screen.findByRole('button', { name: /View Synthetic Summary/i }));
-    expect(await screen.findByText(/Synthetic Demonstration Summary:/i)).toBeInTheDocument();
-    expect(screen.getByText(/Structured Care & Consultation Guidance/i)).toBeInTheDocument();
-    expect(window.localStorage.length).toBe(0);
+  it('renders a helpful 404 Not Found page for unknown routes and updates document title', async () => {
+    renderAt('/non-existent-route');
+    expect(await screen.findByText(/404 — Page Not Found/i)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /Back to Home/i })).toBeInTheDocument();
+    expect(document.title).toContain('MediSense AI');
   });
 });

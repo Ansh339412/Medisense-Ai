@@ -45,7 +45,7 @@ export function EmergencyGuidanceScreen({
         <div className="p-6 space-y-6">
           {/* Explicit Non-Dispatch Disclosure */}
           <div className="bg-slate-900 text-white rounded-md px-4 py-3 text-xs sm:text-sm leading-relaxed">
-            <strong>Important:</strong> MediSense AI is an informational prototype. It{' '}
+            <strong>Important:</strong> MediSense AI is a health-information platform. It{' '}
             <strong>cannot dispatch an ambulance or contact emergency services</strong> on your
             behalf. You must place the emergency call yourself or ask someone nearby to call.
           </div>
