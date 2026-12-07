@@ -9,7 +9,10 @@ export interface HealthCheckResponse {
   status: string;
   service: string;
   aiConfigured: boolean;
+  aiKeyConfigured?: boolean;
+  aiStatusNote?: string;
   hospitalProvider?: string;
+  rateLimitStore?: string;
   timestamp: string;
 }
 
@@ -17,8 +20,8 @@ const DEFAULT_TIMEOUT_MS = 10_000;
 
 /**
  * Resolves the configurable production API base URL.
- * - Local dev & same-origin Vercel: '' (relative `/api/...`)
- * - GitHub Pages with external Vercel API: set `VITE_API_BASE_URL=https://...`
+ * - Local dev & same-origin Vercel production: '' (relative `/api/...`)
+ * - External frontend hosting: set `VITE_API_BASE_URL=https://medisense-ai-two.vercel.app`
  */
 export function getApiBaseUrl(): string {
   const raw = (import.meta.env?.VITE_API_BASE_URL ?? '').trim();
@@ -143,7 +146,7 @@ export async function fetchMedlinePlusTopics(term: string): Promise<MedlinePlusR
       results: [],
       fallback: true,
       message:
-        'Live MedlinePlus search requires the MediSense AI API server (configure VITE_API_BASE_URL for GitHub Pages). MediSense AI never fabricates medical references — visit medlineplus.gov directly for verified NIH topics.',
+        'Live MedlinePlus search requires the MediSense AI API server. MediSense AI never fabricates medical references — visit medlineplus.gov directly for verified NIH topics.',
     };
   }
 }
@@ -209,6 +212,7 @@ export async function requestAiExplanation(question: string): Promise<AiExplaine
         'Offline Educational Mode: The backend AI service is currently unreachable or timed out. This is a static fallback notice — not a live AI response. All deterministic symptom checks, emergency safety rules, and local PDF consultation reports continue to work in your browser.',
       aiConfigured: false,
       mode: 'fallback',
+      providerStatus: 'provider_unavailable_fallback',
       disclaimer:
         'Offline educational fallback — NOT a live AI response and NOT a medical diagnosis.',
       suggestedFollowUps: [],
@@ -222,6 +226,7 @@ export async function fetchNearbyHospitals(
     lat?: number;
     lng?: number;
     radiusKm: number;
+    countryCode?: string;
   },
   externalSignal?: AbortSignal
 ): Promise<HospitalSearchResponse> {
@@ -233,6 +238,9 @@ export async function fetchNearbyHospitals(
     qs.set('lng', String(Math.round(params.lng * 1000) / 1000));
   }
   qs.set('radiusKm', String(params.radiusKm));
+  if (params.countryCode && params.countryCode !== 'OTHER') {
+    qs.set('countryCode', params.countryCode);
+  }
 
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 12_000);

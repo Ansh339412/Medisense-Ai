@@ -9,6 +9,7 @@ import {
   haversineDistanceKm,
 } from './services/hospitals';
 import { parseMedlinePlusXml } from './services/medlineplus';
+import { MemorySharedStore, UpstashRedisStore } from './services/sharedStore';
 
 describe('MediSense AI API — Security & Validation Suite', () => {
   const originalKey = process.env.GEMINI_API_KEY;
@@ -227,17 +228,19 @@ describe('MediSense AI API — Security & Validation Suite', () => {
 
     expect(res.status).toBe(200);
     expect(res.body.mode).toBe('fallback');
+    expect(res.body.providerStatus).toBe('provider_unavailable_fallback');
+    expect(res.body.sources?.length).toBeGreaterThan(0);
     expect(res.body.answer).toContain('systolic');
     expect(JSON.stringify(res.body)).not.toContain('SYNTHETIC_KEY_FOR_MALFORMED_TEST');
   });
 
-  it('allows the production GitHub Pages origin in default CORS configuration', async () => {
+  it('allows the authoritative Vercel production origin in default CORS configuration', async () => {
     const app = createApp();
     const res = await request(app)
       .get('/api/health')
-      .set('Origin', 'https://ansh339412.github.io');
+      .set('Origin', 'https://medisense-ai-two.vercel.app');
     expect(res.status).toBe(200);
-    expect(res.headers['access-control-allow-origin']).toBe('https://ansh339412.github.io');
+    expect(res.headers['access-control-allow-origin']).toBe('https://medisense-ai-two.vercel.app');
   });
 
   it('validates hospital coordinates strictly, performs reverse geocoding, filters by radius, classifies facilities, and never fabricates data', async () => {
@@ -369,5 +372,104 @@ describe('MediSense AI API — Security & Validation Suite', () => {
     );
     expect(haversineDistanceKm(28.6139, 77.209, 28.6139, 77.209)).toBe(0);
     expect(deduplicateAndSortFacilities([])).toEqual([]);
+  });
+
+  it('returns ambiguousLocations instead of silently choosing the wrong city when multiple localities match', async () => {
+    clearHospitalServiceCaches();
+    const mockAmbiguousFetch = (async () =>
+      new Response(
+        JSON.stringify([
+          {
+            lat: '39.7817',
+            lon: '-89.6501',
+            display_name: 'Springfield, Illinois, United States',
+            address: { city: 'Springfield', state: 'Illinois', country: 'United States' },
+          },
+          {
+            lat: '37.2090',
+            lon: '-93.2923',
+            display_name: 'Springfield, Missouri, United States',
+            address: { city: 'Springfield', state: 'Missouri', country: 'United States' },
+          },
+        ]),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )) as typeof fetch;
+
+    const app = createApp({ fetchImpl: mockAmbiguousFetch });
+    const res = await request(app).get('/api/hospitals?location=Springfield&countryCode=US&radiusKm=10');
+    expect(res.status).toBe(200);
+    expect(res.body.ambiguousLocations).toHaveLength(2);
+    expect(res.body.hospitals).toHaveLength(0);
+  });
+
+  it('enforces a stricter degraded local rate limit (never unlimited) when distributed Redis fails', async () => {
+    const brokenRedisFetch = (async () => {
+      throw new Error('Redis connection refused');
+    }) as typeof fetch;
+    const degradedStore = new UpstashRedisStore(
+      'https://example-upstash.upstash.io',
+      'fake-token',
+      brokenRedisFetch
+    );
+
+    const mockMedlineFetch = (async () =>
+      new Response('<nlmSearchResult><count>0</count></nlmSearchResult>', { status: 200 })) as typeof fetch;
+
+    const app = createApp({
+      sharedStore: degradedStore,
+      medlineRateLimitMax: 9, // degraded cap = floor(9/3) = 3
+      fetchImpl: mockMedlineFetch,
+    });
+
+    expect((await request(app).get('/api/medlineplus?term=fever')).status).toBe(200);
+    expect((await request(app).get('/api/medlineplus?term=fever')).status).toBe(200);
+    expect((await request(app).get('/api/medlineplus?term=fever')).status).toBe(200);
+    expect((await request(app).get('/api/medlineplus?term=fever')).status).toBe(429);
+  });
+
+  it('uses shared cache to avoid duplicate reverse-geocoding & hospital upstream calls for the same rounded area', async () => {
+    const sharedStore = new MemorySharedStore();
+    let fetchCount = 0;
+    const countingFetch = (async (url: string | URL) => {
+      fetchCount += 1;
+      const u = String(url);
+      if (u.includes('/reverse')) {
+        return new Response(JSON.stringify({ address: { city: 'Pune', state: 'Maharashtra' } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ elements: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    const app = createApp({ sharedStore, fetchImpl: countingFetch });
+    await request(app).get('/api/hospitals?lat=18.5204&lng=73.8567&radiusKm=10');
+    const callsAfterFirst = fetchCount;
+    await request(app).get('/api/hospitals?lat=18.5204&lng=73.8567&radiusKm=10');
+    expect(fetchCount).toBe(callsAfterFirst);
+  });
+
+  it('returns honest provider_unavailable_fallback when Gemini request times out (AbortError)', async () => {
+    process.env.GEMINI_API_KEY = 'SYNTHETIC_KEY_TIMEOUT_TEST';
+    const abortingFetch = (async () => {
+      const err = new Error('The operation was aborted');
+      err.name = 'AbortError';
+      throw err;
+    }) as typeof fetch;
+
+    const app = createApp({ fetchImpl: abortingFetch });
+    const res = await request(app).post('/api/ai-explainer').send({
+      question: 'How does blood pressure work?',
+      syntheticDemo: true,
+    });
+
+    expect(res.status).toBe(200);
+    expect(res.body.mode).toBe('fallback');
+    expect(res.body.providerStatus).toBe('provider_unavailable_fallback');
+    expect(res.body.sources?.length).toBeGreaterThan(0);
+    expect(JSON.stringify(res.body)).not.toContain('SYNTHETIC_KEY_TIMEOUT_TEST');
   });
 });

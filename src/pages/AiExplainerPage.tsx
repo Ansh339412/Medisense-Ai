@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
   AlertTriangle,
+  ExternalLink,
   Lock,
   Send,
   ShieldAlert,
@@ -27,7 +28,7 @@ export function AiExplainerPage() {
     let active = true;
     fetchApiHealth()
       .then((data) => {
-        if (active) setAiConfigured(data.aiConfigured);
+        if (active) setAiConfigured(data.aiKeyConfigured ?? data.aiConfigured);
       })
       .catch(() => {
         if (active) setAiConfigured(false);
@@ -78,10 +79,10 @@ export function AiExplainerPage() {
         >
           <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
           {aiConfigured === null
-            ? 'Checking AI status...'
+            ? 'Checking configuration...'
             : aiConfigured
-              ? 'Gemini Server Endpoint Active'
-              : 'Offline Educational Fallback Mode (No API Key)'}
+              ? 'AI Key Configured (Availability Verified Per Request)'
+              : 'Curated Educational Fallback Mode (No AI Key)'}
         </div>
       </div>
 
@@ -183,10 +184,12 @@ export function AiExplainerPage() {
                 <Sparkles className="w-5 h-5 text-teal-700" aria-hidden="true" />
               )}
               {result.emergencyDetected
-                ? 'Emergency Safety Guidance'
+                ? 'Deterministic Emergency Safety Guidance'
                 : result.mode === 'gemini'
-                  ? 'Gemini Educational Explanation'
-                  : 'Offline Curated Educational Overview'}
+                  ? 'Live Gemini Educational Response (Not Clinically Reviewed)'
+                  : result.providerStatus === 'provider_unavailable_fallback'
+                    ? 'Curated Educational Fallback (Live AI Provider Unavailable)'
+                    : 'Curated Educational Overview (Offline Fallback)'}
             </h2>
             <span className="text-xs text-slate-500 uppercase tracking-wide font-medium">
               {result.mode}
@@ -196,6 +199,29 @@ export function AiExplainerPage() {
           <p className="text-sm sm:text-base text-slate-800 leading-relaxed whitespace-pre-line">
             {result.answer}
           </p>
+
+          {result.sources && result.sources.length > 0 && (
+            <div className="pt-2 border-t border-slate-100 space-y-1.5">
+              <div className="text-xs font-semibold text-slate-600">
+                Official Health Information References:
+              </div>
+              <ul className="space-y-1">
+                {result.sources.map((src) => (
+                  <li key={src.url}>
+                    <a
+                      href={src.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-xs font-semibold text-teal-800 hover:underline"
+                    >
+                      {src.title} ({src.publisher})
+                      <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
 
           {result.suggestedFollowUps.length > 0 && (
             <div className="pt-2 border-t border-slate-100">

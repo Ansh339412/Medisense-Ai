@@ -2,6 +2,7 @@ import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import { useEffect, useRef } from 'react';
 import type { HospitalRecord } from '../types/assessment';
+import { createCenterPopupNode, createFacilityPopupNode } from './hospitalMapPopups';
 
 interface HospitalMapProps {
   center: { lat: number; lng: number };
@@ -67,7 +68,6 @@ export function HospitalMap({
     group.clearLayers();
     markerByIdRef.current.clear();
 
-    // Search radius circle
     const radiusCircle = L.circle([center.lat, center.lng], {
       radius: radiusKm * 1000,
       color: '#0f766e',
@@ -77,7 +77,6 @@ export function HospitalMap({
       fillOpacity: 0.05,
     }).addTo(group);
 
-    // User / search center marker
     L.circleMarker([center.lat, center.lng], {
       radius: 8,
       color: '#ffffff',
@@ -85,7 +84,7 @@ export function HospitalMap({
       fillColor: '#0f766e',
       fillOpacity: 1,
     })
-      .bindPopup(`<strong>Search center</strong><br/>${locationLabel}`)
+      .bindPopup(createCenterPopupNode(locationLabel))
       .addTo(group);
 
     const bounds = L.latLngBounds([[center.lat, center.lng]]);
@@ -102,10 +101,8 @@ export function HospitalMap({
         fillOpacity: 0.95,
       });
 
-      const escapedName = facility.name.replace(/</g, '&lt;').replace(/>/g, '&gt;');
-      const escapedCat = facility.categoryLabel.replace(/</g, '&lt;').replace(/>/g, '&gt;');
       marker.bindPopup(
-        `<div style="min-width:160px"><strong>${escapedName}</strong><br/><span style="color:#475569;font-size:12px">${escapedCat} • ~${facility.distanceKm} km</span></div>`
+        createFacilityPopupNode(facility.name, facility.categoryLabel, facility.distanceKm)
       );
       marker.on('click', () => {
         onSelectFacility(facility.id);
@@ -121,9 +118,16 @@ export function HospitalMap({
     } else {
       map.fitBounds(radiusCircle.getBounds(), { padding: [20, 20], maxZoom: 13 });
     }
-  }, [center.lat, center.lng, locationLabel, radiusKm, facilities, selectedFacilityId, onSelectFacility]);
+  }, [
+    center.lat,
+    center.lng,
+    locationLabel,
+    radiusKm,
+    facilities,
+    selectedFacilityId,
+    onSelectFacility,
+  ]);
 
-  // Open popup & pan when a facility is selected from the list
   useEffect(() => {
     if (!selectedFacilityId || !mapRef.current) return;
     const marker = markerByIdRef.current.get(selectedFacilityId);

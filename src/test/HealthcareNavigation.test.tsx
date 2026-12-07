@@ -2,23 +2,31 @@ import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  createCenterPopupNode,
+  createFacilityPopupNode,
+} from '../components/hospitalMapPopups';
 import { AssessmentProvider } from '../context/AssessmentContext';
 import { HealthcareNavigationPage } from '../pages/HealthcareNavigationPage';
 
-// Mock Leaflet map component cleanly in jsdom
-vi.mock('../components/HospitalMap', () => ({
-  HospitalMap: ({
-    locationLabel,
-    facilities,
-  }: {
-    locationLabel: string;
-    facilities: Array<{ id: string; name: string }>;
-  }) => (
-    <div data-testid="hospital-leaflet-map">
-      Map: {locationLabel} ({facilities.length} markers)
-    </div>
-  ),
-}));
+// Mock Leaflet map component cleanly in jsdom while keeping pure popup DOM helpers real
+vi.mock('../components/HospitalMap', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../components/HospitalMap')>();
+  return {
+    ...actual,
+    HospitalMap: ({
+      locationLabel,
+      facilities,
+    }: {
+      locationLabel: string;
+      facilities: Array<{ id: string; name: string }>;
+    }) => (
+      <div data-testid="hospital-leaflet-map">
+        Map: {locationLabel} ({facilities.length} markers)
+      </div>
+    ),
+  };
+});
 
 function renderNavPage() {
   return render(
@@ -205,5 +213,86 @@ describe('HealthcareNavigationPage — Automatic Geolocation & Hospital Discover
     renderNavPage();
     expect(await screen.findByText(/Location Request Timed Out/i)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Retry Location/i })).toBeInTheDocument();
+  });
+
+  it('safely renders malicious XSS payloads as plain text in Leaflet popup DOM nodes', () => {
+    const maliciousLabel = '<img src=x onerror="window.__xss=1">Malicious City';
+    const centerNode = createCenterPopupNode(maliciousLabel);
+    expect(centerNode.querySelector('img')).toBeNull();
+    expect(centerNode.querySelector('script')).toBeNull();
+    expect(centerNode.textContent).toContain(maliciousLabel);
+
+    const maliciousName = '<script>alert("xss")</script>City Hospital';
+    const facilityNode = createFacilityPopupNode(maliciousName, '<b>Hospital</b>', 2.4);
+    expect(facilityNode.querySelector('script')).toBeNull();
+    expect(facilityNode.querySelector('b')).toBeNull();
+    expect(facilityNode.textContent).toContain(maliciousName);
+    expect(facilityNode.textContent).toContain('<b>Hospital</b> • ~2.4 km');
+  });
+
+  it('displays ambiguous location candidates and runs coordinate search when user confirms one', async () => {
+    const user = userEvent.setup();
+    Object.defineProperty(navigator, 'geolocation', {
+      configurable: true,
+      value: undefined,
+    });
+
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            locationLabel: 'Springfield',
+            resolvedLocation: { displayLabel: 'Springfield' },
+            center: null,
+            radiusKm: 10,
+            provider: 'openstreetmap',
+            sourceAttribution: 'OpenStreetMap contributors',
+            retrievedAt: '2026-12-06T08:00:00Z',
+            hospitals: [],
+            ambiguousLocations: [
+              { displayLabel: 'Springfield, Illinois, United States', lat: 39.7817, lng: -89.6501 },
+              { displayLabel: 'Springfield, Missouri, United States', lat: 37.209, lng: -93.2923 },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            locationLabel: 'Springfield, Illinois, United States',
+            resolvedLocation: { displayLabel: 'Springfield, Illinois, United States' },
+            center: { lat: 39.782, lng: -89.65 },
+            radiusKm: 10,
+            provider: 'openstreetmap',
+            sourceAttribution: 'OpenStreetMap contributors',
+            retrievedAt: '2026-12-06T08:01:00Z',
+            hospitals: [],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      );
+
+    renderNavPage();
+
+    await user.type(
+      screen.getByLabelText(/Search by locality, neighbourhood, town, city or postcode/i),
+      'Springfield'
+    );
+    await user.click(screen.getByRole('button', { name: /^Search$/i }));
+
+    expect(
+      await screen.findByText(/Multiple locations matched/i)
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/No hospitals or clinics found/i)).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /Springfield, Illinois, United States/i }));
+
+    await waitFor(() => {
+      expect(fetchSpy).toHaveBeenCalledTimes(2);
+    });
+    expect(String(fetchSpy.mock.calls[1]?.[0])).toContain('lat=39.782');
+    expect(String(fetchSpy.mock.calls[1]?.[0])).toContain('lng=-89.65');
   });
 });

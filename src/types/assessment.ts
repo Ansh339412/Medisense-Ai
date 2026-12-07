@@ -177,12 +177,20 @@ export interface MedlinePlusResponse {
   message?: string;
 }
 
+export interface EducationalSourceLink {
+  title: string;
+  url: string;
+  publisher: string;
+}
+
 export interface AiExplainerResponse {
   answer: string;
   aiConfigured: boolean;
   mode: 'gemini' | 'fallback' | 'emergency_redirect';
+  providerStatus?: 'live_gemini' | 'curated_fallback' | 'provider_unavailable_fallback' | 'emergency_override';
   disclaimer: string;
   suggestedFollowUps: string[];
+  sources?: EducationalSourceLink[];
   emergencyDetected?: boolean;
 }
 
@@ -229,6 +237,13 @@ export interface HospitalRecord {
   lastUpdated: string | null;
 }
 
+export interface LocationCandidate {
+  displayLabel: string;
+  lat: number;
+  lng: number;
+  country?: string;
+}
+
 export interface HospitalSearchResponse {
   locationLabel: string;
   resolvedLocation: ResolvedLocationInfo;
@@ -241,6 +256,7 @@ export interface HospitalSearchResponse {
   sourceAttribution: string;
   retrievedAt: string;
   hospitals: HospitalRecord[];
+  ambiguousLocations?: LocationCandidate[];
   fallback?: boolean;
   invalidLocation?: boolean;
   message?: string;

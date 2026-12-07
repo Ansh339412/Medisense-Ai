@@ -178,11 +178,21 @@ function FacilityCard({
             <span>• Specialties: {facility.specialties.join(', ')}</span>
           )}
         </div>
-        {facility.lastUpdated && (
-          <span className="tabular-nums">
-            Source record updated: {new Date(facility.lastUpdated).toLocaleDateString()}
-          </span>
-        )}
+        <div className="flex flex-wrap items-center gap-3">
+          {facility.lastUpdated && (
+            <span className="tabular-nums">
+              Source updated: {new Date(facility.lastUpdated).toLocaleDateString()}
+            </span>
+          )}
+          <a
+            href={`https://www.openstreetmap.org/note/new#map=16/${facility.coordinates.lat}/${facility.coordinates.lng}`}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-slate-600 hover:text-teal-800 underline"
+          >
+            Report incorrect listing
+          </a>
+        </div>
       </div>
     </article>
   );
@@ -224,6 +234,7 @@ export function HealthcareNavigationPage() {
             lat: params.lat,
             lng: params.lng,
             location: params.location,
+            countryCode: params.location ? assessment.countryCode : undefined,
             radiusKm: params.radius,
           },
           controller.signal
@@ -245,7 +256,7 @@ export function HealthcareNavigationPage() {
         }
       }
     },
-    []
+    [assessment.countryCode]
   );
 
   const requestBrowserLocation = useCallback(
@@ -593,6 +604,35 @@ export function HealthcareNavigationPage() {
         </div>
       )}
 
+      {/* Ambiguous Location Confirmation State */}
+      {!loading &&
+        directoryData?.ambiguousLocations &&
+        directoryData.ambiguousLocations.length > 1 && (
+          <div className="clinical-card p-5 space-y-3 border-amber-300 bg-amber-50/40" role="region" aria-label="Confirm location">
+            <h3 className="font-semibold text-slate-900 text-sm">
+              Multiple locations matched &ldquo;{directoryData.locationLabel}&rdquo; — select the
+              correct locality:
+            </h3>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {directoryData.ambiguousLocations.map((cand) => (
+                <button
+                  key={`${cand.lat}-${cand.lng}`}
+                  type="button"
+                  onClick={() => {
+                    setActiveCoords({ lat: cand.lat, lng: cand.lng });
+                    setActiveManualQuery('');
+                    setGeoStatus('manual');
+                    void executeSearch({ lat: cand.lat, lng: cand.lng, radius: radiusKm });
+                  }}
+                  className="text-left px-3.5 py-2.5 rounded-md border border-slate-300 bg-white hover:border-teal-600 hover:bg-teal-50/40 text-xs sm:text-sm font-medium text-slate-900 cursor-pointer"
+                >
+                  {cand.displayLabel}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
       {/* Invalid Location State */}
       {!loading && directoryData?.invalidLocation && (
         <Alert tone="caution" role="status" title="Location Not Found">
@@ -645,6 +685,7 @@ export function HealthcareNavigationPage() {
         directoryData &&
         !directoryData.fallback &&
         !directoryData.invalidLocation &&
+        !(directoryData.ambiguousLocations && directoryData.ambiguousLocations.length > 1) &&
         directoryData.hospitals.length === 0 && (
           <div className="clinical-card p-6 text-center space-y-3">
             <Building2 className="w-7 h-7 text-slate-400 mx-auto" aria-hidden="true" />
@@ -728,8 +769,10 @@ export function HealthcareNavigationPage() {
           )}
 
           <p className="text-xs text-slate-500">
-            Map-source presence (OpenStreetMap or Google Places listing) does not verify clinical
-            accreditation, current operating hours, bed availability, or emergency capability.
+            Directory data is retrieved from third-party mapping providers ({directoryData.sourceAttribution}, retrieved{' '}
+            {new Date(directoryData.retrievedAt).toLocaleString()}) and can be incomplete or
+            outdated. A map listing does not prove that a facility is operational, licensed,
+            equipped, or capable of providing emergency care.
           </p>
         </section>
       )}

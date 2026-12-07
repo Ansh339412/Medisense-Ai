@@ -2,8 +2,10 @@ import type {
   FacilityCategory,
   HospitalRecord,
   HospitalSearchResponse,
+  LocationCandidate,
   ResolvedLocationInfo,
 } from '../../src/types/assessment.js';
+import { createSharedStore, type SharedStore } from './sharedStore.js';
 
 const OVERPASS_ENDPOINTS = [
   'https://overpass-api.de/api/interpreter',
@@ -12,22 +14,60 @@ const OVERPASS_ENDPOINTS = [
 const NOMINATIM_SEARCH_URL = 'https://nominatim.openstreetmap.org/search';
 const NOMINATIM_REVERSE_URL = 'https://nominatim.openstreetmap.org/reverse';
 const USER_AGENT =
-  'MediSense-AI-HealthcareNavigation/2.1 (https://github.com/Ansh339412/Medisense-Ai)';
+  'MediSense-AI-HealthcareNavigation/2.2 (https://github.com/Ansh339412/Medisense-Ai)';
 
-interface CacheEntry<T> {
-  value: T;
-  expiresAt: number;
+const REVERSE_CACHE_TTL_SEC = 15 * 60;
+const SEARCH_CACHE_TTL_SEC = 2 * 60;
+const ISO2_COUNTRIES = new Set(['IN', 'US', 'GB', 'CA', 'AU', 'SG']);
+
+let defaultStore: SharedStore = createSharedStore();
+const inFlightSearches = new Map<string, Promise<HospitalSearchResponse>>();
+
+class ProviderCircuitBreaker {
+  private consecutiveFailures = 0;
+  private openUntilMs = 0;
+  private readonly threshold: number;
+  private readonly cooldownMs: number;
+
+  constructor(threshold = 3, cooldownMs = 60_000) {
+    this.threshold = threshold;
+    this.cooldownMs = cooldownMs;
+  }
+
+  isOpen(): boolean {
+    return Date.now() < this.openUntilMs;
+  }
+
+  recordSuccess(): void {
+    this.consecutiveFailures = 0;
+    this.openUntilMs = 0;
+  }
+
+  recordFailure(): void {
+    this.consecutiveFailures += 1;
+    if (this.consecutiveFailures >= this.threshold) {
+      this.openUntilMs = Date.now() + this.cooldownMs;
+    }
+  }
+
+  reset(): void {
+    this.consecutiveFailures = 0;
+    this.openUntilMs = 0;
+  }
 }
 
-const reverseGeocodeCache = new Map<string, CacheEntry<ResolvedLocationInfo>>();
-const searchCache = new Map<string, CacheEntry<HospitalSearchResponse>>();
-
-const REVERSE_CACHE_TTL_MS = 15 * 60 * 1000;
-const SEARCH_CACHE_TTL_MS = 2 * 60 * 1000;
+const overpassBreaker = new ProviderCircuitBreaker(3, 60_000);
+const nominatimBreaker = new ProviderCircuitBreaker(3, 60_000);
 
 export function clearHospitalServiceCaches(): void {
-  reverseGeocodeCache.clear();
-  searchCache.clear();
+  defaultStore.clear();
+  inFlightSearches.clear();
+  overpassBreaker.reset();
+  nominatimBreaker.reset();
+}
+
+export function setHospitalSharedStore(store: SharedStore): void {
+  defaultStore = store;
 }
 
 export function roundCoordinateForPrivacy(value: number): number {
@@ -69,7 +109,6 @@ export function classifyHealthcareFacility(
   const operatorType = (tags['operator:type'] ?? '').toLowerCase();
   const emergencyTag = (tags.emergency ?? '').toLowerCase();
 
-  // Distinguish clinics & doctor offices first — never misclassify a clinic as a hospital
   if (
     amenity === 'clinic' ||
     amenity === 'doctors' ||
@@ -211,7 +250,7 @@ export function parseOverpassElements(
     if (typeof lat !== 'number' || typeof lng !== 'number') continue;
 
     const distanceKm = haversineDistanceKm(centerLat, centerLng, lat, lng);
-    if (distanceKm > radiusKm) continue; // Strict geographic radius filtering
+    if (distanceKm > radiusKm) continue;
 
     const classification = classifyHealthcareFacility(name, tags);
 
@@ -271,10 +310,6 @@ export function parseOverpassElements(
   return records;
 }
 
-/**
- * Deduplicates facilities across providers using normalized name + coordinate proximity (~300m).
- * Prioritizes hospitals first, then clinics/other, sorted by approximate straight-line distance.
- */
 export function deduplicateAndSortFacilities(items: HospitalRecord[]): HospitalRecord[] {
   const unique: HospitalRecord[] = [];
 
@@ -309,16 +344,18 @@ export function deduplicateAndSortFacilities(items: HospitalRecord[]): HospitalR
 export async function reverseGeocodeCoordinates(
   lat: number,
   lng: number,
-  fetchImpl: typeof fetch = fetch
+  fetchImpl: typeof fetch = fetch,
+  store: SharedStore = defaultStore
 ): Promise<ResolvedLocationInfo> {
   const rLat = roundCoordinateForPrivacy(lat);
   const rLng = roundCoordinateForPrivacy(lng);
-  const cacheKey = `${rLat},${rLng}`;
-  const now = Date.now();
+  const cacheKey = `medisense:rev:${rLat},${rLng}`;
 
-  const cached = reverseGeocodeCache.get(cacheKey);
-  if (cached && cached.expiresAt > now) {
-    return cached.value;
+  const cached = await store.get<ResolvedLocationInfo>(cacheKey);
+  if (cached) return cached;
+
+  if (nominatimBreaker.isOpen()) {
+    return { displayLabel: 'Approximate detected location', approximate: true };
   }
 
   const controller = new AbortController();
@@ -330,17 +367,12 @@ export async function reverseGeocodeCoordinates(
         String(rLat)
       )}&lon=${encodeURIComponent(String(rLng))}&zoom=14&addressdetails=1`,
       {
-        headers: {
-          Accept: 'application/json',
-          'User-Agent': USER_AGENT,
-        },
+        headers: { Accept: 'application/json', 'User-Agent': USER_AGENT },
         signal: controller.signal,
       }
     );
 
-    if (!res.ok) {
-      throw new Error(`Reverse geocode status ${res.status}`);
-    }
+    if (!res.ok) throw new Error(`Reverse geocode status ${res.status}`);
 
     const data = (await res.json()) as {
       address?: Record<string, string>;
@@ -373,91 +405,93 @@ export async function reverseGeocodeCoordinates(
       approximate: parts.length === 0,
     };
 
-    reverseGeocodeCache.set(cacheKey, {
-      value: resolved,
-      expiresAt: now + REVERSE_CACHE_TTL_MS,
-    });
-
+    nominatimBreaker.recordSuccess();
+    await store.set(cacheKey, resolved, REVERSE_CACHE_TTL_SEC);
     return resolved;
   } catch {
-    return {
-      displayLabel: 'Approximate detected location',
-      approximate: true,
-    };
+    nominatimBreaker.recordFailure();
+    return { displayLabel: 'Approximate detected location', approximate: true };
   } finally {
     clearTimeout(timeout);
   }
 }
 
-async function geocodeLocationQuery(
+async function geocodeLocationCandidates(
   query: string,
+  countryCode: string | undefined,
   fetchImpl: typeof fetch
-): Promise<{ lat: number; lng: number; resolvedLocation: ResolvedLocationInfo } | null> {
+): Promise<Array<{ lat: number; lng: number; resolvedLocation: ResolvedLocationInfo }>> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 6000);
   try {
+    const iso = countryCode?.toUpperCase();
+    const countryParam = iso && ISO2_COUNTRIES.has(iso) ? `&countrycodes=${iso.toLowerCase()}` : '';
     const res = await fetchImpl(
-      `${NOMINATIM_SEARCH_URL}?format=jsonv2&limit=1&addressdetails=1&q=${encodeURIComponent(
+      `${NOMINATIM_SEARCH_URL}?format=jsonv2&limit=5&addressdetails=1${countryParam}&q=${encodeURIComponent(
         query.trim()
       )}`,
       {
-        headers: {
-          Accept: 'application/json',
-          'User-Agent': USER_AGENT,
-        },
+        headers: { Accept: 'application/json', 'User-Agent': USER_AGENT },
         signal: controller.signal,
       }
     );
-    if (!res.ok) return null;
+    if (!res.ok) return [];
     const data = (await res.json()) as Array<{
       lat?: string;
       lon?: string;
       display_name?: string;
       address?: Record<string, string>;
     }>;
-    const first = data[0];
-    if (!first?.lat || !first?.lon) return null;
 
-    const lat = Number.parseFloat(first.lat);
-    const lng = Number.parseFloat(first.lon);
-    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+    const candidates: Array<{ lat: number; lng: number; resolvedLocation: ResolvedLocationInfo }> = [];
+    for (const item of data) {
+      if (!item.lat || !item.lon) continue;
+      const lat = Number.parseFloat(item.lat);
+      const lng = Number.parseFloat(item.lon);
+      if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
 
-    const addr = first.address ?? {};
-    const locality = addr.neighbourhood ?? addr.suburb;
-    const city = addr.city ?? addr.town ?? addr.village ?? addr.municipality;
-    const district = addr.state_district ?? addr.county;
-    const state = addr.state ?? addr.region;
-    const country = addr.country;
+      const alreadyNear = candidates.some((c) => haversineDistanceKm(c.lat, c.lng, lat, lng) < 8);
+      if (alreadyNear) continue;
 
-    const parts = Array.from(
-      new Set([locality, city, state, country].filter((p): p is string => Boolean(p && p.trim())))
-    );
+      const addr = item.address ?? {};
+      const locality = addr.neighbourhood ?? addr.suburb;
+      const city = addr.city ?? addr.town ?? addr.village ?? addr.municipality;
+      const district = addr.state_district ?? addr.county;
+      const state = addr.state ?? addr.region;
+      const country = addr.country;
 
-    return {
-      lat,
-      lng,
-      resolvedLocation: {
-        displayLabel:
-          parts.length > 0
-            ? parts.slice(0, 3).join(', ')
-            : first.display_name?.split(',').slice(0, 3).join(',').trim() || query.trim(),
-        locality,
-        city,
-        district,
-        state,
-        country,
-      },
-    };
+      const parts = Array.from(
+        new Set([locality, city, state, country].filter((p): p is string => Boolean(p && p.trim())))
+      );
+
+      candidates.push({
+        lat: roundCoordinateForPrivacy(lat),
+        lng: roundCoordinateForPrivacy(lng),
+        resolvedLocation: {
+          displayLabel:
+            parts.length > 0
+              ? parts.slice(0, 3).join(', ')
+              : item.display_name?.split(',').slice(0, 3).join(',').trim() || query.trim(),
+          locality,
+          city,
+          district,
+          state,
+          country,
+        },
+      });
+    }
+    return candidates;
   } catch {
-    return null;
+    return [];
   } finally {
     clearTimeout(timeout);
   }
 }
 
 export async function searchNearbyHospitals(
-  params: { location?: string; lat?: number; lng?: number; radiusKm: number },
-  fetchImpl: typeof fetch = fetch
+  params: { location?: string; lat?: number; lng?: number; radiusKm: number; countryCode?: string },
+  fetchImpl: typeof fetch = fetch,
+  store: SharedStore = defaultStore
 ): Promise<HospitalSearchResponse> {
   const retrievedAt = new Date().toISOString();
 
@@ -468,10 +502,10 @@ export async function searchNearbyHospitals(
   if (typeof params.lat === 'number' && typeof params.lng === 'number') {
     centerLat = roundCoordinateForPrivacy(params.lat);
     centerLng = roundCoordinateForPrivacy(params.lng);
-    resolvedLocation = await reverseGeocodeCoordinates(centerLat, centerLng, fetchImpl);
+    resolvedLocation = await reverseGeocodeCoordinates(centerLat, centerLng, fetchImpl, store);
   } else if (params.location && params.location.trim().length >= 2) {
-    const geocoded = await geocodeLocationQuery(params.location, fetchImpl);
-    if (!geocoded) {
+    const candidates = await geocodeLocationCandidates(params.location, params.countryCode, fetchImpl);
+    if (candidates.length === 0) {
       return {
         locationLabel: params.location.trim(),
         resolvedLocation: { displayLabel: params.location.trim(), approximate: true },
@@ -482,12 +516,35 @@ export async function searchNearbyHospitals(
         retrievedAt,
         hospitals: [],
         invalidLocation: true,
-        message: `Could not locate "${params.location.trim()}". Check the spelling or try a nearby city, locality, or postal code.`,
+        message: `Could not locate "${params.location.trim()}". Check the spelling or include a city, state, or postal code.`,
       };
     }
-    centerLat = roundCoordinateForPrivacy(geocoded.lat);
-    centerLng = roundCoordinateForPrivacy(geocoded.lng);
-    resolvedLocation = geocoded.resolvedLocation;
+
+    if (candidates.length > 1) {
+      const ambiguousLocations: LocationCandidate[] = candidates.map((c) => ({
+        displayLabel: c.resolvedLocation.displayLabel,
+        lat: c.lat,
+        lng: c.lng,
+        country: c.resolvedLocation.country,
+      }));
+      return {
+        locationLabel: params.location.trim(),
+        resolvedLocation: { displayLabel: params.location.trim(), approximate: true },
+        center: null,
+        radiusKm: params.radiusKm,
+        provider: 'openstreetmap',
+        sourceAttribution: 'OpenStreetMap (Nominatim)',
+        retrievedAt,
+        hospitals: [],
+        ambiguousLocations,
+        message: `Multiple locations matched "${params.location.trim()}". Confirm the exact locality below before searching.`,
+      };
+    }
+
+    const first = candidates[0]!;
+    centerLat = first.lat;
+    centerLng = first.lng;
+    resolvedLocation = first.resolvedLocation;
   } else {
     return {
       locationLabel: '',
@@ -503,278 +560,304 @@ export async function searchNearbyHospitals(
     };
   }
 
-  // Check short-TTL result cache to respect provider policies
-  const searchCacheKey = `${centerLat},${centerLng},${params.radiusKm}`;
-  const now = Date.now();
-  const cachedResult = searchCache.get(searchCacheKey);
-  if (cachedResult && cachedResult.expiresAt > now) {
+  const searchCacheKey = `medisense:hosp:${centerLat},${centerLng},${params.radiusKm}`;
+  const cachedResult = await store.get<HospitalSearchResponse>(searchCacheKey);
+  if (cachedResult) {
     return {
-      ...cachedResult.value,
+      ...cachedResult,
       locationLabel: resolvedLocation.displayLabel,
       resolvedLocation,
     };
   }
 
-  const radiusMeters = Math.round(params.radiusKm * 1000);
-  const googleKey = process.env.GOOGLE_MAPS_API_KEY?.trim();
-
-  // Optional Google Places API (New) when server-side GOOGLE_MAPS_API_KEY is configured
-  if (googleKey) {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 9000);
-    try {
-      const response = await fetchImpl('https://places.googleapis.com/v1/places:searchNearby', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Goog-Api-Key': googleKey,
-          'X-Goog-FieldMask':
-            'places.id,places.displayName,places.formattedAddress,places.location,places.nationalPhoneNumber,places.websiteUri,places.types',
-        },
-        body: JSON.stringify({
-          includedTypes: ['hospital', 'medical_clinic'],
-          maxResultCount: 20,
-          locationRestriction: {
-            circle: {
-              center: { latitude: centerLat, longitude: centerLng },
-              radius: Math.min(radiusMeters, 50000),
-            },
-          },
-        }),
-        signal: controller.signal,
-      });
-
-      if (response.ok) {
-        const json = (await response.json()) as {
-          places?: Array<{
-            id?: string;
-            displayName?: { text?: string };
-            formattedAddress?: string;
-            location?: { latitude?: number; longitude?: number };
-            nationalPhoneNumber?: string;
-            websiteUri?: string;
-            types?: string[];
-          }>;
-        };
-
-        const rawPlaces: HospitalRecord[] = (json.places ?? [])
-          .filter((p) => p.displayName?.text && p.location?.latitude && p.location?.longitude)
-          .map((p) => {
-            const lat = p.location!.latitude!;
-            const lng = p.location!.longitude!;
-            const distanceKm = haversineDistanceKm(centerLat, centerLng, lat, lng);
-            const isHospitalType = (p.types ?? []).includes('hospital');
-            const classification = classifyHealthcareFacility(p.displayName!.text!, {
-              amenity: isHospitalType ? 'hospital' : 'clinic',
-            });
-
-            return {
-              id: `gplaces-${p.id ?? `${lat}-${lng}`}`,
-              name: p.displayName!.text!,
-              ...classification,
-              address: p.formattedAddress ?? 'Address not listed',
-              coordinates: { lat, lng },
-              distanceKm,
-              directionsUrl: buildDirectionsUrl(lat, lng),
-              contactPhone: p.nationalPhoneNumber ?? null,
-              website: p.websiteUri ?? null,
-              specialties: [],
-              emergencyServiceStatus: 'unverified' as const,
-              listingSource: 'google_places' as const,
-              sourceAttribution: 'Google Places listing',
-              lastUpdated: null,
-            };
-          })
-          .filter((h) => h.distanceKm <= params.radiusKm);
-
-        const result: HospitalSearchResponse = {
-          locationLabel: resolvedLocation.displayLabel,
-          resolvedLocation,
-          center: { lat: centerLat, lng: centerLng },
-          radiusKm: params.radiusKm,
-          provider: 'google_places',
-          sourceAttribution: 'Google Maps Platform (Places API)',
-          retrievedAt,
-          hospitals: deduplicateAndSortFacilities(rawPlaces).slice(0, 25),
-        };
-        searchCache.set(searchCacheKey, { value: result, expiresAt: now + SEARCH_CACHE_TTL_MS });
-        return result;
-      }
-    } catch {
-      // Fall through cleanly to OpenStreetMap
-    } finally {
-      clearTimeout(timeout);
-    }
+  const existingInFlight = inFlightSearches.get(searchCacheKey);
+  if (existingInFlight) {
+    const shared = await existingInFlight;
+    return {
+      ...shared,
+      locationLabel: resolvedLocation.displayLabel,
+      resolvedLocation,
+    };
   }
 
-  // Parallel OpenStreetMap Overpass (fast 4.5s cap) + Nominatim bounded POI search (5s cap)
-  const overpassQuery = `[out:json][timeout:4];(node["amenity"~"^(hospital|clinic)$"](around:${radiusMeters},${centerLat},${centerLng});way["amenity"~"^(hospital|clinic)$"](around:${radiusMeters},${centerLat},${centerLng});node["healthcare"~"^(hospital|clinic|centre)$"](around:${radiusMeters},${centerLat},${centerLng});way["healthcare"~"^(hospital|clinic|centre)$"](around:${radiusMeters},${centerLat},${centerLng}););out center meta;`;
+  const runUpstream = async (): Promise<HospitalSearchResponse> => {
+    const radiusMeters = Math.round(params.radiusKm * 1000);
+    const googleKey = process.env.GOOGLE_MAPS_API_KEY?.trim();
 
-  const fetchOverpass = async (): Promise<HospitalRecord[]> => {
-    for (const endpoint of OVERPASS_ENDPOINTS) {
+    if (googleKey) {
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 4500);
+      const timeout = setTimeout(() => controller.abort(), 9000);
       try {
-        const res = await fetchImpl(endpoint, {
+        const response = await fetchImpl('https://places.googleapis.com/v1/places:searchNearby', {
           method: 'POST',
           headers: {
-            'Content-Type': 'application/x-www-form-urlencoded',
-            'User-Agent': USER_AGENT,
+            'Content-Type': 'application/json',
+            'X-Goog-Api-Key': googleKey,
+            'X-Goog-FieldMask':
+              'places.id,places.displayName,places.formattedAddress,places.location,places.nationalPhoneNumber,places.websiteUri,places.types',
           },
-          body: `data=${encodeURIComponent(overpassQuery)}`,
+          body: JSON.stringify({
+            includedTypes: ['hospital', 'medical_clinic'],
+            maxResultCount: 20,
+            locationRestriction: {
+              circle: {
+                center: { latitude: centerLat, longitude: centerLng },
+                radius: Math.min(radiusMeters, 50000),
+              },
+            },
+          }),
           signal: controller.signal,
         });
-        if (!res.ok) continue;
-        const json = (await res.json()) as { elements?: OsmElement[] };
-        return parseOverpassElements(json.elements ?? [], centerLat, centerLng, params.radiusKm);
+
+        if (response.ok) {
+          const json = (await response.json()) as {
+            places?: Array<{
+              id?: string;
+              displayName?: { text?: string };
+              formattedAddress?: string;
+              location?: { latitude?: number; longitude?: number };
+              nationalPhoneNumber?: string;
+              websiteUri?: string;
+              types?: string[];
+            }>;
+          };
+
+          const rawPlaces: HospitalRecord[] = (json.places ?? [])
+            .filter((p) => p.displayName?.text && p.location?.latitude && p.location?.longitude)
+            .map((p) => {
+              const lat = p.location!.latitude!;
+              const lng = p.location!.longitude!;
+              const distanceKm = haversineDistanceKm(centerLat, centerLng, lat, lng);
+              const isHospitalType = (p.types ?? []).includes('hospital');
+              const classification = classifyHealthcareFacility(p.displayName!.text!, {
+                amenity: isHospitalType ? 'hospital' : 'clinic',
+              });
+
+              return {
+                id: `gplaces-${p.id ?? `${lat}-${lng}`}`,
+                name: p.displayName!.text!,
+                ...classification,
+                address: p.formattedAddress ?? 'Address not listed',
+                coordinates: { lat, lng },
+                distanceKm,
+                directionsUrl: buildDirectionsUrl(lat, lng),
+                contactPhone: p.nationalPhoneNumber ?? null,
+                website: p.websiteUri ?? null,
+                specialties: [],
+                emergencyServiceStatus: 'unverified' as const,
+                listingSource: 'google_places' as const,
+                sourceAttribution: 'Google Places listing',
+                lastUpdated: null,
+              };
+            })
+            .filter((h) => h.distanceKm <= params.radiusKm);
+
+          const result: HospitalSearchResponse = {
+            locationLabel: resolvedLocation.displayLabel,
+            resolvedLocation,
+            center: { lat: centerLat, lng: centerLng },
+            radiusKm: params.radiusKm,
+            provider: 'google_places',
+            sourceAttribution: 'Google Maps Platform (Places API)',
+            retrievedAt,
+            hospitals: deduplicateAndSortFacilities(rawPlaces).slice(0, 25),
+          };
+          await store.set(searchCacheKey, result, SEARCH_CACHE_TTL_SEC);
+          return result;
+        }
       } catch {
-        // Try next mirror
+        // Fall through cleanly to OpenStreetMap
       } finally {
         clearTimeout(timeout);
       }
     }
-    throw new Error('Overpass unavailable');
-  };
 
-  const fetchNominatim = async (): Promise<HospitalRecord[]> => {
-    const latDelta = params.radiusKm / 111;
-    const cosLat = Math.max(0.1, Math.cos((centerLat * Math.PI) / 180));
-    const lngDelta = params.radiusKm / (111 * cosLat);
-    const viewbox = [
-      (centerLng - lngDelta).toFixed(4),
-      (centerLat + latDelta).toFixed(4),
-      (centerLng + lngDelta).toFixed(4),
-      (centerLat - latDelta).toFixed(4),
-    ].join(',');
+    const overpassQuery = `[out:json][timeout:4];(node["amenity"~"^(hospital|clinic)$"](around:${radiusMeters},${centerLat},${centerLng});way["amenity"~"^(hospital|clinic)$"](around:${radiusMeters},${centerLat},${centerLng});node["healthcare"~"^(hospital|clinic|centre)$"](around:${radiusMeters},${centerLat},${centerLng});way["healthcare"~"^(hospital|clinic|centre)$"](around:${radiusMeters},${centerLat},${centerLng}););out center meta;`;
 
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 5000);
-    try {
-      const nomRes = await fetchImpl(
-        `${NOMINATIM_SEARCH_URL}?format=jsonv2&q=hospital&viewbox=${encodeURIComponent(
-          viewbox
-        )}&bounded=1&addressdetails=1&extratags=1&limit=20`,
-        {
-          headers: {
-            Accept: 'application/json',
-            'User-Agent': USER_AGENT,
-          },
-          signal: controller.signal,
+    const fetchOverpass = async (): Promise<HospitalRecord[]> => {
+      if (overpassBreaker.isOpen()) throw new Error('Overpass circuit open');
+      for (const endpoint of OVERPASS_ENDPOINTS) {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 4500);
+        try {
+          const res = await fetchImpl(endpoint, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/x-www-form-urlencoded',
+              'User-Agent': USER_AGENT,
+            },
+            body: `data=${encodeURIComponent(overpassQuery)}`,
+            signal: controller.signal,
+          });
+          if (!res.ok) continue;
+          const json = (await res.json()) as { elements?: OsmElement[] };
+          overpassBreaker.recordSuccess();
+          return parseOverpassElements(json.elements ?? [], centerLat, centerLng, params.radiusKm);
+        } catch {
+          // Try next mirror
+        } finally {
+          clearTimeout(timeout);
         }
-      );
-      if (!nomRes.ok) throw new Error(`Nominatim ${nomRes.status}`);
-      const items = (await nomRes.json()) as Array<{
-        place_id?: number;
-        osm_id?: number;
-        name?: string;
-        type?: string;
-        display_name?: string;
-        lat?: string;
-        lon?: string;
-        extratags?: Record<string, string>;
-      }>;
-
-      const records: HospitalRecord[] = [];
-      for (const item of items) {
-        if (!item.lat || !item.lon) continue;
-        const facilityName = (item.name || item.display_name?.split(',')[0] || '').trim();
-        if (!facilityName) continue;
-
-        const lat = Number.parseFloat(item.lat);
-        const lng = Number.parseFloat(item.lon);
-        const distanceKm = haversineDistanceKm(centerLat, centerLng, lat, lng);
-        if (distanceKm > params.radiusKm) continue; // Strict radius enforcement
-
-        const extra = item.extratags ?? {};
-        const classification = classifyHealthcareFacility(facilityName, {
-          ...extra,
-          amenity: item.type ?? extra.amenity ?? '',
-        });
-
-        const emergencyTag = extra.emergency?.toLowerCase().trim();
-        const emergencyServiceStatus: HospitalRecord['emergencyServiceStatus'] =
-          emergencyTag === 'yes'
-            ? 'reported_yes'
-            : emergencyTag === 'no'
-              ? 'reported_no'
-              : 'unverified';
-        const contactPhone = (extra.phone ?? extra['contact:phone'] ?? '').trim() || null;
-        const rawWebsite = (extra.website ?? extra['contact:website'] ?? '').trim();
-        const website =
-          rawWebsite.startsWith('https://') || rawWebsite.startsWith('http://') ? rawWebsite : null;
-
-        records.push({
-          id: `osm-nom-${item.place_id ?? item.osm_id ?? `${lat}-${lng}`}`,
-          name: facilityName.slice(0, 140),
-          ...classification,
-          address: (item.display_name ?? 'Address not listed — confirm via directions').slice(
-            0,
-            240
-          ),
-          coordinates: { lat, lng },
-          distanceKm,
-          directionsUrl: buildDirectionsUrl(lat, lng),
-          contactPhone,
-          website,
-          specialties: (extra['healthcare:speciality'] ?? '')
-            .split(/[;,]/)
-            .map((s) => s.trim().replace(/_/g, ' '))
-            .filter(Boolean)
-            .slice(0, 5),
-          emergencyServiceStatus,
-          listingSource: 'openstreetmap',
-          sourceAttribution: 'OpenStreetMap contributors (Nominatim)',
-          lastUpdated: null,
-        });
       }
-      return records;
-    } finally {
-      clearTimeout(timeout);
+      overpassBreaker.recordFailure();
+      throw new Error('Overpass unavailable');
+    };
+
+    const fetchNominatim = async (): Promise<HospitalRecord[]> => {
+      if (nominatimBreaker.isOpen()) throw new Error('Nominatim circuit open');
+      const latDelta = params.radiusKm / 111;
+      const cosLat = Math.max(0.1, Math.cos((centerLat * Math.PI) / 180));
+      const lngDelta = params.radiusKm / (111 * cosLat);
+      const viewbox = [
+        (centerLng - lngDelta).toFixed(4),
+        (centerLat + latDelta).toFixed(4),
+        (centerLng + lngDelta).toFixed(4),
+        (centerLat - latDelta).toFixed(4),
+      ].join(',');
+
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 5000);
+      try {
+        const nomRes = await fetchImpl(
+          `${NOMINATIM_SEARCH_URL}?format=jsonv2&q=hospital&viewbox=${encodeURIComponent(
+            viewbox
+          )}&bounded=1&addressdetails=1&extratags=1&limit=20`,
+          {
+            headers: { Accept: 'application/json', 'User-Agent': USER_AGENT },
+            signal: controller.signal,
+          }
+        );
+        if (!nomRes.ok) {
+          nominatimBreaker.recordFailure();
+          throw new Error(`Nominatim ${nomRes.status}`);
+        }
+        const items = (await nomRes.json()) as Array<{
+          place_id?: number;
+          osm_id?: number;
+          name?: string;
+          type?: string;
+          display_name?: string;
+          lat?: string;
+          lon?: string;
+          extratags?: Record<string, string>;
+        }>;
+
+        nominatimBreaker.recordSuccess();
+        const records: HospitalRecord[] = [];
+        for (const item of items) {
+          if (!item.lat || !item.lon) continue;
+          const facilityName = (item.name || item.display_name?.split(',')[0] || '').trim();
+          if (!facilityName) continue;
+
+          const lat = Number.parseFloat(item.lat);
+          const lng = Number.parseFloat(item.lon);
+          const distanceKm = haversineDistanceKm(centerLat, centerLng, lat, lng);
+          if (distanceKm > params.radiusKm) continue;
+
+          const extra = item.extratags ?? {};
+          const classification = classifyHealthcareFacility(facilityName, {
+            ...extra,
+            amenity: item.type ?? extra.amenity ?? '',
+          });
+
+          const emergencyTag = extra.emergency?.toLowerCase().trim();
+          const emergencyServiceStatus: HospitalRecord['emergencyServiceStatus'] =
+            emergencyTag === 'yes'
+              ? 'reported_yes'
+              : emergencyTag === 'no'
+                ? 'reported_no'
+                : 'unverified';
+          const contactPhone = (extra.phone ?? extra['contact:phone'] ?? '').trim() || null;
+          const rawWebsite = (extra.website ?? extra['contact:website'] ?? '').trim();
+          const website =
+            rawWebsite.startsWith('https://') || rawWebsite.startsWith('http://')
+              ? rawWebsite
+              : null;
+
+          records.push({
+            id: `osm-nom-${item.place_id ?? item.osm_id ?? `${lat}-${lng}`}`,
+            name: facilityName.slice(0, 140),
+            ...classification,
+            address: (item.display_name ?? 'Address not listed — confirm via directions').slice(
+              0,
+              240
+            ),
+            coordinates: { lat, lng },
+            distanceKm,
+            directionsUrl: buildDirectionsUrl(lat, lng),
+            contactPhone,
+            website,
+            specialties: (extra['healthcare:speciality'] ?? '')
+              .split(/[;,]/)
+              .map((s) => s.trim().replace(/_/g, ' '))
+              .filter(Boolean)
+              .slice(0, 5),
+            emergencyServiceStatus,
+            listingSource: 'openstreetmap',
+            sourceAttribution: 'OpenStreetMap contributors (Nominatim)',
+            lastUpdated: null,
+          });
+        }
+        return records;
+      } catch (err) {
+        nominatimBreaker.recordFailure();
+        throw err;
+      } finally {
+        clearTimeout(timeout);
+      }
+    };
+
+    const [overpassSettled, nominatimSettled] = await Promise.allSettled([
+      fetchOverpass(),
+      fetchNominatim(),
+    ]);
+
+    const overpassOk = overpassSettled.status === 'fulfilled';
+    const nominatimOk = nominatimSettled.status === 'fulfilled';
+
+    if (overpassOk || nominatimOk) {
+      const merged = deduplicateAndSortFacilities([
+        ...(overpassOk ? overpassSettled.value : []),
+        ...(nominatimOk ? nominatimSettled.value : []),
+      ]).slice(0, 25);
+
+      const result: HospitalSearchResponse = {
+        locationLabel: resolvedLocation.displayLabel,
+        resolvedLocation,
+        center: { lat: centerLat, lng: centerLng },
+        radiusKm: params.radiusKm,
+        provider: 'openstreetmap',
+        sourceAttribution: overpassOk
+          ? 'OpenStreetMap contributors (Overpass API & Nominatim)'
+          : 'OpenStreetMap contributors (Nominatim)',
+        retrievedAt,
+        hospitals: merged,
+      };
+
+      await store.set(searchCacheKey, result, SEARCH_CACHE_TTL_SEC);
+      return result;
     }
-  };
 
-  const [overpassSettled, nominatimSettled] = await Promise.allSettled([
-    fetchOverpass(),
-    fetchNominatim(),
-  ]);
-
-  const overpassOk = overpassSettled.status === 'fulfilled';
-  const nominatimOk = nominatimSettled.status === 'fulfilled';
-
-  if (overpassOk || nominatimOk) {
-    const merged = deduplicateAndSortFacilities([
-      ...(overpassOk ? overpassSettled.value : []),
-      ...(nominatimOk ? nominatimSettled.value : []),
-    ]).slice(0, 25);
-
-    const result: HospitalSearchResponse = {
+    return {
       locationLabel: resolvedLocation.displayLabel,
       resolvedLocation,
       center: { lat: centerLat, lng: centerLng },
       radiusKm: params.radiusKm,
       provider: 'openstreetmap',
-      sourceAttribution: overpassOk
-        ? 'OpenStreetMap contributors (Overpass API & Nominatim)'
-        : 'OpenStreetMap contributors (Nominatim)',
+      sourceAttribution: 'OpenStreetMap contributors',
       retrievedAt,
-      hospitals: merged,
+      hospitals: [],
+      fallback: true,
+      message:
+        'Nearby healthcare directory services are temporarily unreachable. MediSense AI never fabricates hospital listings. For life-threatening emergencies, call your local emergency number immediately.',
     };
-
-    searchCache.set(searchCacheKey, { value: result, expiresAt: now + SEARCH_CACHE_TTL_MS });
-    return result;
-  }
-
-  return {
-    locationLabel: resolvedLocation.displayLabel,
-    resolvedLocation,
-    center: { lat: centerLat, lng: centerLng },
-    radiusKm: params.radiusKm,
-    provider: 'openstreetmap',
-    sourceAttribution: 'OpenStreetMap contributors',
-    retrievedAt,
-    hospitals: [],
-    fallback: true,
-    message:
-      'Nearby healthcare directory services are temporarily unreachable. MediSense AI never fabricates hospital listings. For life-threatening emergencies, call your local emergency number immediately.',
   };
+
+  const promise = runUpstream();
+  inFlightSearches.set(searchCacheKey, promise);
+  try {
+    return await promise;
+  } finally {
+    inFlightSearches.delete(searchCacheKey);
+  }
 }
